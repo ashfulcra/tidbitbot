@@ -6,8 +6,10 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 FONT = json.loads(Path(__file__).with_name('font.json').read_text())
+FONT['/'] = ['00001','00001','00010','00100','01000','10000','10000']
 FONT['+'] = ['00000','00100','00100','11111','00100','00100','00000']
-COLORS = {'idle': '#76e4e8', 'attention': '#ffc65f', 'urgent': '#ff856b', 'snoozed': '#789daf', 'unknown': '#899da3'}
+COLORS = {'idle': '#00f0ff', 'attention': '#00f0ff', 'urgent': '#ff2bd6', 'snoozed': '#7d8cff', 'unknown': '#697e95'}
+COLOR_KEYS = set(COLORS) | {'accent','text','label'}
 
 
 def label(image, value, y, color):
@@ -34,12 +36,16 @@ def idle_pose(seconds):
     return x,y,max(2,round(14*(1-blink)))
 
 
-def frame(state, seconds):
+def frame(state, seconds, colors=None):
     mode=state.get('mode','unknown')
     if mode not in COLORS: mode='unknown'
     image=Image.new('RGB',(64,32),'black');draw=ImageDraw.Draw(image)
     from PIL import ImageColor
-    color=ImageColor.getrgb(COLORS[mode])
+    palette=colors or {}
+    color=ImageColor.getrgb(palette.get(mode,COLORS[mode]))
+    accent=ImageColor.getrgb(palette.get('accent','#00f0ff' if mode=='urgent' else '#ff2bd6'))
+    text=ImageColor.getrgb(palette.get('text','#ddfbff'))
+    caption=ImageColor.getrgb(palette.get('label','#aa7cff'))
     if mode=='idle':
         dx,dy,height=idle_pose(seconds)
         for center in [19,45]:
@@ -52,28 +58,35 @@ def frame(state, seconds):
         label(image,'OFFLINE',25,color)
         return image
     sleeping=mode=='snoozed'
-    label(image,'PAUSED' if sleeping else 'NEEDS YOU',1,color)
+    count=max(0,int(state.get('count',0)))
+    total_label=str(count)+' WAITING' if count<=99 else '99+ WAIT'
+    label(image,'PAUSED' if sleeping else total_label,1,color if sleeping else text)
     blink=abs(seconds%7.5-5.8)<.12
     height=2 if blink else 4 if sleeping else round(8+2*math.sin(min(seconds,.8)/.8*math.pi)) if seconds<.8 else 8
     top=15-height//2
     for left in [14,39]:draw.rounded_rectangle((left,top,left+10,top+height-1),radius=min(1,height//2),fill=color)
     if mode=='urgent':
-        draw.line((14,9,24,7),fill=color);draw.line((39,7,49,9),fill=color)
-        draw.line((31,12,31,16),fill=color);draw.point((31,19),fill=color)
+        draw.line((14,9,24,7),fill=accent);draw.line((39,7,49,9),fill=accent)
+        draw.line((31,12,31,16),fill=accent);draw.point((31,19),fill=accent)
     elif not sleeping:
-        draw.line((15,9,23,9),fill=color);draw.line((40,8,48,8),fill=color)
+        draw.line((15,9,23,9),fill=accent);draw.line((40,8,48,8),fill=accent)
     if not sleeping:
-        draw.line((2,13,2,11,4,11),fill=color);draw.line((59,20,61,20,61,18),fill=color)
-    count=min(int(state.get('count',0)),99)
-    footer='PAUSED' if sleeping else (state.get('project','AGENT')[:6]+' '+str(count)).strip()
-    label(image,footer,25,color)
+        draw.line((2,13,2,11,4,11),fill=accent);draw.line((59,20,61,20,61,18),fill=accent)
+    footer='PAUSED'
+    if not sleeping:
+        footer=str(state.get('agent_index',1))+'/'+str(state.get('agent_count',1))+' '
+        for character in state.get('project','AGENT'):
+            candidate=footer+character
+            if sum(len(FONT.get(c,FONT[' '])[0])+1 for c in candidate)-1>64:break
+            footer=candidate
+    label(image,footer,25,color if sleeping else caption)
     return image
 
 
-def render_animation(state):
+def render_animation(state, colors=None):
     mode=state.get('mode')
     count=150 if mode=='idle' else 75 if mode in ('attention','urgent') else 1
-    frames=[frame(state,i/10) for i in range(count)]
+    frames=[frame(state,i/10,colors=colors) for i in range(count)]
     if state.get('preview'):
         for image in frames:
             ImageDraw.Draw(image).rectangle((0,0,63,7),fill='black')

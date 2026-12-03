@@ -16,7 +16,7 @@ def timestamp(value):
     return value
 
 
-def select_state(snapshot, now, max_age=180):
+def select_state(snapshot, now, max_age=180, rotation_slot=0):
     try:
         if not isinstance(snapshot, dict) or snapshot.get('source') != 'checked' or snapshot.get('last_known'):
             return unknown()
@@ -48,9 +48,16 @@ def select_state(snapshot, now, max_age=180):
         if not pending:
             return {'mode': 'snoozed' if all_pending else 'idle', 'count': len(all_pending), 'project': ''}
         pending.sort(key=lambda r: (r.get('urgency') != 'urgent', timestamp(r.get('created_at') or 0), r['request_id']))
-        first = pending[0]
-        project = re.sub('[^A-Z0-9 ]', '', str(first.get('project') or first.get('agent_name') or 'AGENT').upper())
+        if type(rotation_slot) is not int or rotation_slot<0:raise ValueError('Invalid rotation slot')
+        agents={}
+        for row in pending:
+            key=row.get('agent_id') or row.get('agent_name') or row['request_id']
+            if not isinstance(key,str):key=row['request_id']
+            agents.setdefault(key,row)
+        index=rotation_slot % len(agents)
+        first=list(agents.values())[index]
+        project = re.sub('[^A-Z0-9 ]', '', str(first.get('agent_name') or first.get('project') or 'AGENT').upper())
         project = ' '.join(project.split())[:7] or 'AGENT'
-        return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project}
+        return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project, 'agent_index':index+1, 'agent_count':len(agents)}
     except (ValueError, TypeError, OverflowError):
         return unknown()

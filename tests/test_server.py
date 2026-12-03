@@ -123,3 +123,60 @@ class DisplaySettingsTests(unittest.TestCase):
             finally:s.shutdown();s.server_close()
             for value in [-1,101,True]:
                 with self.assertRaises(ValueError):make_server({**config,'brightness':value})
+
+class RotationDeliveryTests(unittest.TestCase):
+    def test_http_display_rotates_with_refresh_time_and_delivers_configured_colors(self):
+        import io
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp);snapshot=p/'s'
+            snapshot.write_text(json.dumps({'source':'checked','checked_at':time.time(),'items':[{'request_id':name,'agent_name':name,'state':'needs_you','created_at':i+1} for i,name in enumerate(['Alpha','Beta','Gamma','Delta'])]}))
+            cfg={'image_token':'c'*40,'snapshot_path':str(snapshot),'preview_path':str(p/'p'),'port':0,'bind':'127.0.0.1','colors':{'attention':'#c4a7ff','accent':'#00ff88'}}
+            clock=[0];s=make_server(cfg,clock=lambda:clock[0]);t=threading.Thread(target=s.serve_forever,daemon=True);t.start()
+            try:
+                base='http://127.0.0.1:'+str(s.server_port)
+                names=[]
+                for value in [0,15,30,45,60]:
+                    clock[0]=value
+                    with urllib.request.urlopen(base+'/display/'+cfg['image_token']+'.webp') as r:
+                        pixels=Image.open(io.BytesIO(r.read())).convert('RGB')
+                        self.assertIn((196,167,255),pixels.getdata())
+                        self.assertIn((0,255,136),pixels.getdata())
+                    with urllib.request.urlopen(base+'/health') as r:names.append(json.load(r)['project'])
+                self.assertEqual(names,['ALPHA','BETA','GAMMA','DELTA','ALPHA'])
+            finally:s.shutdown();s.server_close()
+            for palette in [[],{'attention':'invalid'},{'invalid':'#ffffff'}]:
+                with self.assertRaises(ValueError):make_server({**cfg,'colors':palette})
+
+    def test_late_device_fetches_cannot_skip_agents_and_health_does_not_advance(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp);(p/'s').write_text(json.dumps({'source':'checked','checked_at':time.time(),'items':[{'request_id':n,'agent_name':n,'state':'needs_you','created_at':i+1} for i,n in enumerate(['Alpha','Beta','Gamma','Delta'])]}))
+            cfg={'image_token':'d'*40,'snapshot_path':str(p/'s'),'preview_path':str(p/'p'),'port':0,'bind':'127.0.0.1'}
+            clock=[0];s=make_server(cfg,clock=lambda:clock[0]);t=threading.Thread(target=s.serve_forever,daemon=True);t.start()
+            try:
+                base='http://127.0.0.1:'+str(s.server_port)
+                def health():
+                    with urllib.request.urlopen(base+'/health') as r:return json.load(r)['project']
+                def fetch():
+                    with urllib.request.urlopen(base+'/display/'+cfg['image_token']+'.webp') as r:r.read()
+                names=[]
+                for value in [0,30,90,150]:
+                    previous=names[-1] if names else 'ALPHA'
+                    clock[0]=value;self.assertEqual(health(),previous)
+                    fetch();names.append(health())
+                    clock[0]=value+1;fetch();self.assertEqual(health(),names[-1])
+                self.assertEqual(names,['ALPHA','BETA','GAMMA','DELTA'])
+            finally:s.shutdown();s.server_close()
+
+    def test_image_cache_keeps_different_agents_with_identical_short_labels_distinct(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp);(p/'s').write_text(json.dumps({'source':'checked','checked_at':time.time(),'items':[{'request_id':str(i),'agent_name':n,'state':'needs_you','created_at':i+1} for i,n in enumerate(['Worker One','Worker Two'])]}))
+            cfg={'image_token':'e'*40,'snapshot_path':str(p/'s'),'preview_path':str(p/'p'),'port':0,'bind':'127.0.0.1'}
+            clock=[0];s=make_server(cfg,clock=lambda:clock[0]);t=threading.Thread(target=s.serve_forever,daemon=True);t.start()
+            try:
+                blobs=[]
+                for value in [0,15]:
+                    clock[0]=value
+                    with urllib.request.urlopen('http://127.0.0.1:'+str(s.server_port)+'/display/'+cfg['image_token']+'.webp') as r:blobs.append(r.read())
+                self.assertNotEqual(__import__('hashlib').sha256(blobs[0]).digest(),__import__('hashlib').sha256(blobs[1]).digest())
+            finally:s.shutdown();s.server_close()

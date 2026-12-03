@@ -2,7 +2,7 @@
 
 A small robot face for a Tidbyt display that tells you when an agent needs your attention.
 
-When the inbox is checked and quiet, its eyes blink and look around. When a real decision needs you, it shows **NEEDS YOU**, a short agent label and the number waiting. Unavailable or stale data shows **INBOX OFFLINE**. Temporary previews always say **TEST**.
+When the inbox is checked and quiet, its eyes blink and look around. When a real decision needs you, it shows an alert face, the total requests waiting at the top, and the agent’s turn (for example `2/4`) beside a short agent label. Each successful image delivery after the configured minimum dwell advances one waiting agent; delayed fetches never skip agents and rapid retries retain the same turn. Health checks do not advance it; multiple requests from one agent share that agent’s turn. Unavailable or stale data shows **INBOX OFFLINE**. Temporary previews always say **TEST**.
 
 The display is read-only: it does not answer questions, approve actions, start agents or control other devices.
 
@@ -34,7 +34,7 @@ python3 -m venv .venv
 .venv/bin/python server.py --config "$HOME/.config/tidbitbot/config.json"
 ```
 
-The initializer creates an owned private config with a random image token and local state paths. It refuses to replace an existing config. Edit its `bind`, `port`, `brightness` (0–100) and `dwell_seconds` (1–300) as needed. Defaults are port 8768, brightness 30 and a 15-second display refresh.
+The initializer creates an owned private config with a random image token and local state paths. It refuses to replace an existing config. Edit its `bind`, `port`, `brightness` (0–100) and `dwell_seconds` (1–300) as needed. Defaults are port 8768, brightness 30 and a 15-second display refresh. The default robot palette uses electric cyan eyes, hot-magenta accents, violet agent labels and cool-white counts on black. An optional `colors` object overrides individual states and the `accent`, `text` and `label` colors with `#RRGGBB` values, for example `"colors": {"attention": "#00f0ff", "accent": "#ff2bd6"}`. Restart the service after editing settings.
 
 Configure your display to fetch:
 

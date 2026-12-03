@@ -4,6 +4,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import stat
 import tempfile
 import threading
@@ -12,7 +13,7 @@ from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from attention import select_state
-from render import render_animation
+from render import COLOR_KEYS, render_animation
 
 PREVIEW_MODES={'idle','attention','urgent','snoozed','unknown'}
 
@@ -74,20 +75,25 @@ def write_preview(path,mode,now=None,seconds=120):
     finally:temp.unlink(missing_ok=True)
 
 
-def make_server(config):
+def make_server(config,clock=time.monotonic):
     validate_paths(config)
     brightness=config.get('brightness',30);dwell=config.get('dwell_seconds',15)
     if type(brightness) is not int or not 0<=brightness<=100 or type(dwell) is not int or not 1<=dwell<=300:raise ValueError('Invalid display settings')
+    colors=config.get('colors',{})
+    if not isinstance(colors,dict) or any(k not in COLOR_KEYS or not isinstance(v,str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',v) for k,v in colors.items()):raise ValueError('Invalid display colors')
+    rotation={'slot':0,'last_delivery':None};delivery_lock=threading.Lock()
     token=config['image_token']
     if not isinstance(token,str) or len(token)<32:raise ValueError('Image token too short')
     cache=OrderedDict();lock=threading.Lock();observed={'last_device_fetch':None,'last_device_ip':None,'device_fetches':0}
-    def state():
+    def state(slot=None):
+        if slot is None:
+            with lock:slot=rotation['slot']
         snapshot=read_json(config['snapshot_path'])
         if config.get('source'):
             expected={k:config['source'][k] for k in ('owner_id','project_id','origin','annotation_id')}
             feed=snapshot.get('_feed') if isinstance(snapshot,dict) else None
             if not isinstance(feed,dict) or feed.get('binding')!=expected:snapshot=None
-        current=select_state(snapshot,time.time())
+        current=select_state(snapshot,time.time(),rotation_slot=slot)
         preview=read_json(config['preview_path'])
         if isinstance(preview,dict) and isinstance(preview.get('mode'),str) and preview.get('mode') in PREVIEW_MODES:
             end=preview.get('expires_at')
@@ -114,15 +120,29 @@ def make_server(config):
             wanted='/display/'+token+'.webp'
             if not hmac.compare_digest(self.path.encode(),wanted.encode()):
                 self.send(404,b'{}');return
-            current,preview=state();key=(current['mode'],current['count'],current['project'],preview)
-            with lock:
-                if key not in cache:
-                    cache[key]=render_animation(current)
-                    while len(cache)>16:cache.popitem(last=False)
-                blob=cache[key]
-            self.send(200,blob,'image/webp',{'Tronbyt-Dwell-Secs':str(dwell),'Tronbyt-Brightness':str(brightness)})
-            if not ipaddress.ip_address(self.client_address[0]).is_loopback:
-                with lock:observed.update(last_device_fetch=time.time(),last_device_ip=self.client_address[0],device_fetches=observed['device_fetches']+1)
+            # Delivery, rather than elapsed slots, advances exactly one agent.
+            # Immediate retries reuse the same turn without extending its dwell.
+            with delivery_lock:
+                with lock:
+                    slot=rotation['slot'];last=rotation['last_delivery']
+                advance=last is not None and clock()-last>=dwell
+                selected_slot=slot+1 if advance else slot
+                current,preview=state(selected_slot)
+                key=(current['mode'],current['count'],current['project'],current.get('agent_index'),current.get('agent_count'),preview)
+                with lock:
+                    if key not in cache:
+                        cache[key]=render_animation(current,colors=colors)
+                        while len(cache)>16:cache.popitem(last=False)
+                    blob=cache[key]
+                self.send(200,blob,'image/webp',{'Tronbyt-Dwell-Secs':str(dwell),'Tronbyt-Brightness':str(brightness)})
+                with lock:
+                    if not preview:
+                        if current['mode'] in ('attention','urgent'):
+                            rotation['slot']=selected_slot
+                            if last is None or advance:rotation['last_delivery']=clock()
+                        else:rotation.update(slot=0,last_delivery=None)
+                    if not ipaddress.ip_address(self.client_address[0]).is_loopback:
+                        observed.update(last_device_fetch=time.time(),last_device_ip=self.client_address[0],device_fetches=observed['device_fetches']+1)
     server=BoundedHTTPServer((config.get('bind','0.0.0.0'),config.get('port',8768)),Handler,config.get('max_workers',16))
     server.daemon_threads=True
     return server

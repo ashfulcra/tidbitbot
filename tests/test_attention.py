@@ -49,3 +49,27 @@ class NativeInboxStateTests(unittest.TestCase):
     def test_answer_awaiting_worker_pickup_does_not_alert_the_human(self):
         row={'request_id':'native','state':'awaiting_pickup'}
         self.assertEqual(select_state({'source':'checked','checked_at':1000,'items':[row]},1001)['mode'],'idle')
+
+class RotationTests(unittest.TestCase):
+    def test_every_waiting_agent_gets_a_turn_without_duplicate_questions_dominating(self):
+        rows=[{'request_id':'a1','agent_name':'Alpha','state':'needs_you','created_at':1},
+              {'request_id':'a2','agent_name':'Alpha','state':'needs_you','created_at':2},
+              {'request_id':'b','agent_name':'Beta','state':'needs_you','created_at':3},
+              {'request_id':'c','agent_name':'Gamma','state':'needs_you','created_at':4}]
+        snapshot={'source':'checked','checked_at':1000,'items':rows}
+        states=[select_state(snapshot,1001,rotation_slot=i) for i in range(4)]
+        self.assertEqual([s['project'] for s in states],['ALPHA','BETA','GAMMA','ALPHA'])
+        self.assertEqual([s['count'] for s in states],[4,4,4,4])
+        self.assertEqual([s['agent_count'] for s in states],[3,3,3,3])
+    def test_resolved_and_snoozed_agents_do_not_occupy_rotation_slots(self):
+        rows=[{'request_id':'a','agent_name':'Alpha','state':'completed'},
+              {'request_id':'b','agent_name':'Beta','state':'needs_you','snoozed_until':1100},
+              {'request_id':'c','agent_name':'Gamma','state':'needs_you'}]
+        s=select_state({'source':'checked','checked_at':1000,'items':rows},1001,rotation_slot=4)
+        self.assertEqual((s['project'],s['count'],s['agent_count']),('GAMMA',1,1))
+
+    def test_shared_project_does_not_replace_each_agents_identity(self):
+        rows=[{'request_id':'a','agent_name':'Alpha','project':'Shared','state':'needs_you'},
+              {'request_id':'b','agent_name':'Beta','project':'Shared','state':'needs_you'}]
+        snapshot={'source':'checked','checked_at':1000,'items':rows}
+        self.assertEqual([select_state(snapshot,1001,rotation_slot=i)['project'] for i in (0,1)],['ALPHA','BETA'])

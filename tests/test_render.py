@@ -34,3 +34,23 @@ class PreviewTests(unittest.TestCase):
             normal=Image.open(io.BytesIO(render_animation(state))).convert('RGB')
             preview=Image.open(io.BytesIO(render_animation({**state,'preview':True}))).convert('RGB')
             self.assertIsNotNone(ImageChops.difference(normal,preview).getbbox())
+
+class PaletteTests(unittest.TestCase):
+    def test_configured_palette_changes_actual_pixels_and_keeps_other_renders_independent(self):
+        state={'mode':'attention','count':2,'project':'ALPHA'}
+        custom=Image.open(io.BytesIO(render_animation(state,colors={'attention':'#c4a7ff'}))).convert('RGB')
+        self.assertIn((196,167,255),custom.getdata())
+        default=Image.open(io.BytesIO(render_animation(state))).convert('RGB')
+        self.assertIn((0,240,255),default.getdata())
+        self.assertNotIn((196,167,255),default.getdata())
+
+    def test_agents_with_the_same_short_label_still_produce_distinct_turns(self):
+        base={'mode':'attention','count':2,'project':'WORKER','agent_count':2}
+        first=render_animation({**base,'agent_index':1})
+        second=render_animation({**base,'agent_index':2})
+        self.assertNotEqual(first,second)
+
+    def test_electric_robot_palette_has_cyan_eyes_magenta_accents_and_violet_labels(self):
+        pixels=Image.open(io.BytesIO(render_animation({'mode':'attention','count':4,'project':'ALPHA','agent_index':1,'agent_count':4}))).convert('RGB')
+        for color in [(0,240,255),(255,43,214),(170,124,255),(221,251,255)]:
+            self.assertIn(color,pixels.getdata())
