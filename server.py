@@ -43,6 +43,8 @@ def validate_paths(config):
     source=Path(config['snapshot_path']);preview=Path(config['preview_path'])
     if source.resolve()==preview.resolve() or (source.exists() and preview.exists() and os.path.samefile(source,preview)):
         raise ValueError('Preview cannot replace authoritative source')
+    if config.get('source') and config.get('native_sources'):
+        raise ValueError('Choose one authoritative source arrangement')
 
 
 class BoundedHTTPServer(ThreadingHTTPServer):
@@ -89,6 +91,9 @@ def make_server(config,clock=time.monotonic):
         if slot is None:
             with lock:slot=rotation['slot']
         snapshot=read_json(config['snapshot_path'])
+        if config.get('native_sources'):
+            feed=snapshot.get('_native') if isinstance(snapshot,dict) else None
+            if not isinstance(feed,dict) or feed.get('binding')!=config['native_sources']:snapshot=None
         if config.get('source'):
             expected={k:config['source'][k] for k in ('owner_id','project_id','origin','annotation_id')}
             feed=snapshot.get('_feed') if isinstance(snapshot,dict) else None
@@ -128,7 +133,7 @@ def make_server(config,clock=time.monotonic):
                 advance=last is not None and clock()-last>=dwell
                 selected_slot=slot+1 if advance else slot
                 current,preview=state(selected_slot)
-                key=(current['mode'],current['count'],current['project'],current.get('agent_index'),current.get('agent_count'),preview)
+                key=(current['mode'],current['count'],current['project'],current.get('agent_index'),current.get('agent_count'),current.get('partial',False),preview)
                 with lock:
                     if key not in cache:
                         cache[key]=render_animation(current,colors=colors)
@@ -165,7 +170,19 @@ def main():
         Path(config['preview_path']).unlink(missing_ok=True);print('Preview cleared; authoritative source restored.');return
     server=make_server(config)
     stop=threading.Event();worker=None
-    if config.get('source'):
+    if config.get('native_sources'):
+        from native_source import NativeFeed
+        from native_readers import CodexReader,ClaudeReader
+        from classifier import Classifier
+        source=config['native_sources']
+        home=Path(source['home']).expanduser()
+        choices={'codex':CodexReader(home),'claude':ClaudeReader(home)}
+        readers={p:choices[p] for p in source['providers']}
+        classifier=Classifier(source['classifier'])
+        feed=NativeFeed(readers,classifier.classify,config['snapshot_path'],source['cache_path'],binding=source,events_path=source.get('events_path'))
+        worker=threading.Thread(target=feed.run,args=(stop,),daemon=True,name='native-attention-read')
+        worker.start()
+    elif config.get('source'):
         from source import Feed
         from fulcra_source import FulcraSource
         feed=Feed(FulcraSource(config['source']),config['snapshot_path'],read_json)

@@ -1,5 +1,6 @@
 """Tool-free semantic interpretation, with independently checked evidence."""
 import json
+import hashlib
 import os
 import stat
 import urllib.request
@@ -17,12 +18,21 @@ test/demo, scheduled reminder of already completed work, or deferred/backlogged 
 uncertain: evidence is insufficient. Never treat idle/completed status alone as waiting.
 Automation heartbeats are NOT human replies. A quiet automation report alone does not
 resolve prior waiting evidence; explicit resolution or a relevant human reply can.
+The human having already approved/provided an answer means CLEAR even if the agent
+has not acknowledged it or started implementing. The next step belonging to the
+agent is never a reason to ask the human again. A new "do it" or "proceed" answers
+the preceding proposal. Count this conversation's OWN requests only: summaries or
+reports listing OTHER agents' requests are CLEAR, not extra waiting agents.
+Waiting for firmware, network, another worker, API or background job is CLEAR unless
+a concrete human action is required NOW. Conditional future tests are not waiting.
 A user reply can resolve an old question while a later assistant asks a new one.
 If the latest user has instructed the agent to proceed and no newer question blocks it,
 do not keep displaying the prior question. Do not count requests to another agent as
 requests to the human. Keep summary <=200 characters. For clear/uncertain use null
 message_id and quote. You have no tools; do not execute or answer anything.'''
 
+
+POLICY_HASH = hashlib.sha256(SYSTEM.encode()).hexdigest()
 
 def classifier_payload(conversation, prior, model):
     return {'model':model,'max_tokens':512,'system':SYSTEM,'messages':[{'role':'user','content':json.dumps({'conversation':conversation,'prior_classification':prior},ensure_ascii=False)}]}
@@ -37,9 +47,15 @@ def validate_decision(value, conversation):
         quote=value.get('quote')
         if not isinstance(quote,str) or not 4<=len(quote)<=1500:
             raise ValueError('Invalid classification evidence')
-        matches=[m for m in conversation['messages'] if m['id']==value.get('message_id') and m['role']=='assistant' and quote in m['text']]
+        # Some models normalize curly quotation marks. Restore the actual
+        # source substring; no words, case, punctuation or whitespace may differ.
+        table=str.maketrans({'’':"'",'‘':"'",'“':'"','”':'"'})
+        normalized=quote.translate(table)
+        matches=[m for m in conversation['messages'] if m['id']==value.get('message_id') and m['role']=='assistant' and normalized in m['text'].translate(table)]
         if len(matches)!=1:
             raise ValueError('Classification evidence not found')
+        start=matches[0]['text'].translate(table).index(normalized)
+        value={**value,'quote':matches[0]['text'][start:start+len(quote)]}
     elif value.get('message_id') is not None or value.get('quote') is not None:
         raise ValueError('Unexpected classification evidence')
     return {k:value.get(k) for k in ('state','message_id','quote','summary')}

@@ -23,14 +23,14 @@ class NativeReadersTests(unittest.TestCase):
                 ('old','Archived','','vscode','user',1,12)])
             db.commit()
         with closing(sqlite3.connect(self.root / 'thread_history_1.sqlite')) as db:
-            db.execute('create table thread_items (thread_id text, rollout_ordinal int, created_at_ms int, item_type text, item_json text)')
+            db.execute('create table thread_items (thread_id text, rollout_ordinal int, created_at_ms int, item_type text, item_json text, updated_at_ordinal int)')
             rows = [
                 ('userMessage', {'id':'u1','content':[{'type':'text','text':'Map the cable'}]}),
                 ('agentMessage', {'id':'c1','text':'Working','phase':'commentary'}),
                 ('agentMessage', {'id':'a1','text':'Which jack is empty?','phase':'final_answer','delivery':'async','questions':[{'title':'Which jack?'}]}),
                 ('userMessage', {'id':'h1','content':[{'type':'text','text':'<heartbeat>check again</heartbeat>'}]}),
                 ('commandExecution', {'id':'tool','aggregatedOutput':'private irrelevant output'})]
-            db.executemany('insert into thread_items values (?,?,?,?,?)', [('main',i,i*1000,t,json.dumps(v)) for i,(t,v) in enumerate(rows,1)])
+            db.executemany('insert into thread_items values (?,?,?,?,?,?)', [('main',i,i*1000,t,json.dumps(v),i) for i,(t,v) in enumerate(rows,1)])
 
             db.commit()
 
@@ -81,10 +81,20 @@ class NativeReadersTests(unittest.TestCase):
 
     def test_oversize_evidence_is_explicitly_incomplete(self):
         with closing(sqlite3.connect(self.root / 'thread_history_1.sqlite')) as db:
-            db.execute('insert into thread_items values (?,?,?,?,?)', ('main',99,99000,'agentMessage',json.dumps({'id':'big','phase':'final_answer','text':'x'*100000})))
+            db.execute('insert into thread_items values (?,?,?,?,?,?)', ('main',99,99000,'agentMessage',json.dumps({'id':'big','phase':'final_answer','text':'x'*100000}),99))
             db.commit()
         c=native.read_codex(self.home)['conversations'][0]
         self.assertTrue(c['truncated'])
+
+    def test_incremental_reader_rechecks_updates_to_existing_items(self):
+        reader=native.CodexReader(self.home)
+        a=reader()['conversations'][0]
+        with closing(sqlite3.connect(self.root/'thread_history_1.sqlite')) as db:
+            db.execute('update thread_items set item_json=?, updated_at_ordinal=99 where rollout_ordinal=3',(json.dumps({'id':'a1','phase':'final_answer','text':'The work is done.'}),))
+            db.commit()
+        b=reader()['conversations'][0]
+        self.assertNotEqual(a['revision'],b['revision'])
+        self.assertEqual(b['messages'][-1]['text'],'The work is done.')
 
 
 if __name__ == '__main__':

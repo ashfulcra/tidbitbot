@@ -81,5 +81,24 @@ class NativeFeedTests(unittest.TestCase):
         f=self.feed();f.tick();self.rows=[];f.tick()
         self.assertEqual(self.read()['items'],[])
 
+    def test_native_hook_prompt_overrides_duplicate_text_request_until_resolved(self):
+        from native_hooks import record_event
+        events=self.root/'events.db'
+        record_event(events,'codex',{'session_id':'one','hook_event_name':'PermissionRequest','tool_name':'Bash'},119)
+        f=self.feed();f.events_path=events;f.tick()
+        self.assertEqual(len(self.read()['items']),1)
+        self.assertEqual(self.read()['items'][0]['source_kind'],'codex_hook')
+        self.assertEqual(self.calls,0)
+        record_event(events,'codex',{'session_id':'one','hook_event_name':'PostToolUse','tool_name':'Bash'},120)
+        f.tick()
+        self.assertEqual(self.read()['items'][0]['source_kind'],'codex')
+
+    def test_slow_reconciliation_does_not_refresh_old_source_check_time(self):
+        def slow(c,prior):
+            self.now=400
+            return self.classify(c,prior)
+        self.feed(classifier=slow).tick()
+        self.assertEqual(self.read()['checked_at'],120)
+
 
 if __name__=='__main__':unittest.main()

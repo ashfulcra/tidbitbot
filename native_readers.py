@@ -50,7 +50,7 @@ def readonly_db(path):
         db.close()
 
 
-def read_codex(home, limit=256):
+def read_codex(home, limit=256, cache=None):
     root = Path(home)/'.codex'
     with readonly_db(root/'state_5.sqlite') as db:
         rows = db.execute("select id,coalesce(nullif(name,''),title),updated_at from threads where archived=0 and source='vscode' and coalesce(thread_source,'user') in ('user','agent_created_thread','agent_forked_thread','automation','onboarding_checklist') order by updated_at desc limit ?",(limit+1,)).fetchall()
@@ -60,6 +60,11 @@ def read_codex(home, limit=256):
     conversations = []
     with readonly_db(root/'thread_history_1.sqlite') as db:
         for session_id,title,_ in rows[:limit]:
+            latest=db.execute('select updated_at_ordinal from thread_items where thread_id=? order by updated_at_ordinal desc limit 1',(session_id,)).fetchone()
+            fingerprint=(title,latest)
+            if cache is not None and session_id in cache and cache[session_id][0]==fingerprint:
+                conversations.append(cache[session_id][1])
+                continue
             records = db.execute("select created_at_ms,item_type,item_json from thread_items where thread_id=? and item_type in ('agentMessage','userMessage') order by rollout_ordinal desc limit 512",(session_id,)).fetchall()
             messages = []
             for created,kind,raw in reversed(records):
@@ -78,9 +83,17 @@ def read_codex(home, limit=256):
             c = conversation('codex',session_id,title,messages)
             if c['messages']:
                 conversations.append(c)
+                if cache is not None:cache[session_id]=(fingerprint,c)
             elif len(records)==512:
                 issues.append('history_window_exhausted')
     return {'provider':'codex','conversations':conversations,'complete':False,'issues':sorted(set(issues))}
+
+
+class CodexReader:
+    def __init__(self,home,limit=256):
+        self.home,self.limit,self.cache=home,limit,{}
+    def __call__(self):
+        return read_codex(self.home,self.limit,self.cache)
 
 
 def claude_conversation(info, messages):

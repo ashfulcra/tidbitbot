@@ -23,6 +23,9 @@ def select_state(snapshot, now, max_age=180, rotation_slot=0):
         checked = timestamp(snapshot.get('checked_at'))
         if now - checked > max_age or checked - now > 10:
             return unknown()
+        partial = snapshot.get('partial') is True
+        coverage = snapshot.get('coverage')
+        metadata = {'partial':partial,'coverage':coverage} if isinstance(coverage,dict) else ({'partial':True} if partial else {})
         rows = snapshot.get('items')
         if not isinstance(rows, list):
             return unknown()
@@ -46,7 +49,7 @@ def select_state(snapshot, now, max_age=180, rotation_slot=0):
         all_pending = list(requests.values())
         pending = [r for r in all_pending if timestamp(r.get('snoozed_until', 0)) <= now]
         if not pending:
-            return {'mode': 'snoozed' if all_pending else 'idle', 'count': len(all_pending), 'project': ''}
+            return {**(unknown() if partial else {'mode': 'snoozed' if all_pending else 'idle', 'count': len(all_pending), 'project': ''}),**metadata}
         pending.sort(key=lambda r: (r.get('urgency') != 'urgent', timestamp(r.get('created_at') or 0), r['request_id']))
         if type(rotation_slot) is not int or rotation_slot<0:raise ValueError('Invalid rotation slot')
         agents={}
@@ -58,6 +61,6 @@ def select_state(snapshot, now, max_age=180, rotation_slot=0):
         first=list(agents.values())[index]
         project = re.sub('[^A-Z0-9 ]', '', str(first.get('agent_name') or first.get('project') or 'AGENT').upper())
         project = ' '.join(project.split())[:7] or 'AGENT'
-        return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project, 'agent_index':index+1, 'agent_count':len(agents)}
+        return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project, 'agent_index':index+1, 'agent_count':len(agents),**metadata}
     except (ValueError, TypeError, OverflowError):
         return unknown()

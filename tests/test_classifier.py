@@ -18,6 +18,11 @@ class ClassifierTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_decision({'state':'approve','summary':'Run it'},self.c)
 
+    def test_typographic_quote_is_restored_to_original_evidence(self):
+        c={'messages':[{'id':'a','role':'assistant','text':'I need the switch’s port number.'}]}
+        value={'state':'waiting','message_id':'a','quote':"switch's port number",'summary':'Which port?'}
+        self.assertEqual(validate_decision(value,c)['quote'],'switch’s port number')
+
     def test_payload_has_no_tools_and_marks_conversation_as_data(self):
         p=classifier_payload(self.c,None,'model')
         self.assertNotIn('tools',p)

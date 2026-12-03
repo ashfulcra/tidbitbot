@@ -60,6 +60,7 @@ def frame(state, seconds, colors=None):
     sleeping=mode=='snoozed'
     count=max(0,int(state.get('count',0)))
     total_label=str(count)+' WAITING' if count<=99 else '99+ WAIT'
+    if state.get('partial') and seconds%7.5>=3.5:total_label='PARTIAL'
     label(image,'PAUSED' if sleeping else total_label,1,color if sleeping else text)
     blink=abs(seconds%7.5-5.8)<.12
     height=2 if blink else 4 if sleeping else round(8+2*math.sin(min(seconds,.8)/.8*math.pi)) if seconds<.8 else 8
