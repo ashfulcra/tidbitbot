@@ -41,6 +41,10 @@ def select_state(snapshot, now, max_age=180, rotation_slot=0):
             if identity in seen and seen[identity] != row:
                 return unknown()
             seen[identity] = row
+            if 'source_checked_at' in row and not -10<=now-timestamp(row['source_checked_at'])<=max_age:
+                partial=True
+                metadata['partial']=True
+                continue
             if row.get('demo') or str(row.get('agent_name', '')).upper().startswith('DEMO') or str(row.get('decision', '')).startswith('[LIVE DEMO'):
                 continue
             if state not in {'needs_you','conflict','answer_conflict','uncertain_action'}:

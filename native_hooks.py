@@ -95,7 +95,7 @@ def main():
             value=json.loads(raw)
             record_event(args.db,args.provider,value)
     except Exception:pass  # Monitoring must not block native work or leak text.
-    if args.provider=='codex' and value.get('hook_event_name')=='Stop':
+    if args.provider=='codex' and isinstance(value,dict) and value.get('hook_event_name')=='Stop':
         # Codex requires JSON for Stop; empty object expresses no decision.
         sys.stdout.write('{}')
 

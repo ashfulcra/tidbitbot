@@ -1,0 +1,12 @@
+{
+  "native_sources": {
+    "home": "/ABSOLUTE/USER/HOME",
+    "providers": ["codex", "claude"],
+    "cache_path": "/ABSOLUTE/PRIVATE/STATE/native-cache.json",
+    "events_path": "/ABSOLUTE/PRIVATE/STATE/native-events.db",
+    "classifier": {
+      "model": "claude-sonnet-4-6",
+      "credential_path": "/ABSOLUTE/PRIVATE/CONFIG/classifier.json"
+    }
+  }
+}

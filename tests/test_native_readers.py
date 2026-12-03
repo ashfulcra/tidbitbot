@@ -96,6 +96,50 @@ class NativeReadersTests(unittest.TestCase):
         self.assertNotEqual(a['revision'],b['revision'])
         self.assertEqual(b['messages'][-1]['text'],'The work is done.')
 
+    def test_claude_question_answer_is_retained_and_mtime_does_not_change_revision(self):
+        info=SimpleNamespace(session_id='s',custom_title='Named',summary='',last_modified=10000)
+        msgs=[SimpleNamespace(type='assistant',uuid='a',message={'content':[{'type':'tool_use','name':'AskUserQuestion','id':'q','input':{'questions':[{'question':'Which room?'}]}}]}),SimpleNamespace(type='user',uuid='u',message={'content':[{'type':'tool_result','tool_use_id':'q','content':'The office'},{'type':'tool_result','tool_use_id':'other','content':'secret output'}]})]
+        a=native.claude_conversation(info,msgs)
+        info.last_modified=20000
+        b=native.claude_conversation(info,msgs)
+        self.assertIn('The office',json.dumps(a))
+        self.assertNotIn('secret output',json.dumps(a))
+        self.assertEqual(a['revision'],b['revision'])
+
+    def test_closed_wal_database_does_not_create_native_sidecars(self):
+        with closing(sqlite3.connect(self.root/'closed.sqlite')) as db:
+            db.execute('pragma journal_mode=wal');db.execute('create table x (v int)');db.commit()
+        before=set(self.root.iterdir())
+        try:
+            with native.readonly_db(self.root/'closed.sqlite') as db:db.execute('select * from x').fetchall()
+        except ValueError:pass
+        self.assertEqual(set(self.root.iterdir()),before)
+
+    def test_oversize_session_does_not_discard_other_threads(self):
+        with closing(sqlite3.connect(self.root/'state_5.sqlite')) as db:
+            db.execute("insert into threads values ('large','Large','','vscode','user',0,8)");db.commit()
+        with closing(sqlite3.connect(self.root/'thread_history_1.sqlite')) as db:
+            db.execute('insert into thread_items values (?,?,?,?,?,?)',('large',1,1000,'agentMessage',json.dumps({'id':'huge','phase':'final_answer','text':'x'*300000}),1));db.commit()
+        result=native.read_codex(self.home)
+        self.assertIn('Network',[c['title'] for c in result['conversations']])
+        self.assertIn('message_size_limit',result['issues'])
+
+    def test_prior_pending_codex_is_targeted_beyond_discovery_limit(self):
+        with closing(sqlite3.connect(self.root/'state_5.sqlite')) as db:
+            db.execute("insert into threads values ('recent','Recent','','vscode','user',0,99)");db.commit()
+        reader=native.CodexReader(self.home,limit=1)
+        reader.set_pending(['main'])
+        self.assertIn('Network',[c['title'] for c in reader()['conversations']])
+
+    def test_prior_pending_claude_is_revisited_past_age_window(self):
+        import time
+        info=SimpleNamespace(session_id='old',custom_title='Old pending',summary='',last_modified=(time.time()-40*86400)*1000,tag=None,file_size=100)
+        msgs=[SimpleNamespace(type='assistant',uuid='a',message={'content':'Please press the button.'})]
+        api=SimpleNamespace(list_sessions=lambda **k:[],get_session_info=lambda *a,**k:info,get_session_messages=lambda *a,**k:msgs)
+        reader=native.ClaudeReader(Path.home());reader.set_pending(['old'])
+        with patch.dict('sys.modules',{'claude_agent_sdk':api}):
+            self.assertEqual([c['title'] for c in reader()['conversations']],['Old pending'])
+
 
 if __name__ == '__main__':
     unittest.main()

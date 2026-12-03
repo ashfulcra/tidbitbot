@@ -2,6 +2,7 @@
 import json
 import hashlib
 import os
+import re
 import stat
 import urllib.request
 
@@ -45,7 +46,7 @@ def validate_decision(value, conversation):
         raise ValueError('Invalid classification summary')
     if value['state']=='waiting':
         quote=value.get('quote')
-        if not isinstance(quote,str) or not 4<=len(quote)<=1500:
+        if not isinstance(quote,str) or not 4<=len(quote)<=500:
             raise ValueError('Invalid classification evidence')
         # Some models normalize curly quotation marks. Restore the actual
         # source substring; no words, case, punctuation or whitespace may differ.
@@ -56,6 +57,14 @@ def validate_decision(value, conversation):
             raise ValueError('Classification evidence not found')
         start=matches[0]['text'].translate(table).index(normalized)
         value={**value,'quote':matches[0]['text'][start:start+len(quote)]}
+        original=matches[0]['text']
+        if len(quote)<12 and normalized!=original.translate(table):
+            raise ValueError('Evidence fragment too short')
+        if not re.search(r'\?|\b(need|needs|require|waiting|blocked|please|which|what|how|should|can|could|would|you|your|check|measure|identify|sign|press|approve|select|choose|confirm|enter|provide|tell|share|allow|pick|decide)\b',value['quote'],re.I):
+            raise ValueError('Evidence does not express a request')
+        index=conversation['messages'].index(matches[0])
+        if any(m['role']=='user' for m in conversation['messages'][index+1:]):
+            raise ValueError('Later human reply requires newer evidence')
     elif value.get('message_id') is not None or value.get('quote') is not None:
         raise ValueError('Unexpected classification evidence')
     return {k:value.get(k) for k in ('state','message_id','quote','summary')}

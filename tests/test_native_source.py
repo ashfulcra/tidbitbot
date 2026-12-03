@@ -94,11 +94,64 @@ class NativeFeedTests(unittest.TestCase):
         self.assertEqual(self.read()['items'][0]['source_kind'],'codex')
 
     def test_slow_reconciliation_does_not_refresh_old_source_check_time(self):
+        from attention import select_state
         def slow(c,prior):
             self.now=400
             return self.classify(c,prior)
         self.feed(classifier=slow).tick()
-        self.assertEqual(self.read()['checked_at'],120)
+        self.assertEqual(select_state(self.read(),400)['mode'],'unknown')
+
+    def test_independent_classifications_can_progress_concurrently(self):
+        import threading
+        other={**session(),'session_id':'two','title':'Second'}
+        self.rows.append(other)
+        barrier=threading.Barrier(2)
+        def slow(c,prior):
+            barrier.wait(timeout=.5)
+            return self.classify(c,prior)
+        self.feed(classifier=slow).tick()
+        self.assertEqual(len(self.read()['items']),2)
+
+    def test_reply_is_removed_before_any_remote_classification(self):
+        self.feed().tick();self.rows=[session(reply='Done')]
+        observed=[]
+        def inspect(c,prior):
+            observed.append(self.read()['items'])
+            return self.classify(c,prior)
+        self.feed(classifier=inspect).tick()
+        self.assertEqual(observed,[[]])
+        self.assertEqual(self.read()['items'],[])
+
+    def test_new_human_reply_overrules_pending_hook_and_old_hook_expires(self):
+        from native_hooks import record_event
+        events=self.root/'events.db'
+        record_event(events,'codex',{'session_id':'one','hook_event_name':'PermissionRequest','tool_name':'Bash'},105)
+        self.rows=[session(reply='Done')];f=self.feed();f.events_path=events;f.tick()
+        self.assertEqual(self.read()['items'],[])
+        self.rows=[session()];self.now=1000;f.tick()
+        self.assertNotIn('codex_hook',[r['source_kind'] for r in self.read()['items']])
+
+    def test_cache_is_pruned_when_sessions_disappear(self):
+        f=self.feed();f.tick();self.rows=[];f.tick()
+        self.assertEqual(json.loads(self.cache.read_text())['sessions'],{})
+
+    def test_capacity_limit_still_publishes_readable_partial_snapshot(self):
+        from server import read_json
+        f=self.feed()
+        cache={str(i):{'decision':{'quote':'😀'*500,'summary':'x'*200}} for i in range(600)}
+        rows={str(i):{'request_id':str(i),'agent_name':'Agent','state':'needs_you','decision':'😀'*200,'evidence':{'quote':'😀'*500}} for i in range(600)}
+        f._publish(cache,rows,{'codex':{'checked':True,'complete':True,'issues':[]}})
+        self.assertIsNotNone(read_json(self.cache))
+        self.assertIsNotNone(read_json(self.path))
+        self.assertTrue(self.read()['partial'])
+
+    def test_refresh_deadline_returns_with_deferred_unknown(self):
+        import time
+        def slow(*args):time.sleep(.2);return self.classify(*args)
+        f=self.feed(classifier=slow);f.deadline=.01
+        t=time.monotonic();f.tick()
+        self.assertLess(time.monotonic()-t,.15)
+        self.assertTrue(self.read()['partial'])
 
 
 if __name__=='__main__':unittest.main()
