@@ -1,0 +1,91 @@
+import json
+from contextlib import closing
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import native_readers as native
+
+
+class NativeReadersTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.root = self.home / '.codex'
+        self.root.mkdir()
+        with closing(sqlite3.connect(self.root / 'state_5.sqlite')) as db:
+            db.execute('create table threads (id text, name text, title text, source text, thread_source text, archived int, updated_at int)')
+            db.executemany('insert into threads values (?,?,?,?,?,?,?)', [
+                ('main','Network','Original prompt','vscode','user',0,10),
+                ('child','Reviewer','','subagent','subagent',0,11),
+                ('old','Archived','','vscode','user',1,12)])
+            db.commit()
+        with closing(sqlite3.connect(self.root / 'thread_history_1.sqlite')) as db:
+            db.execute('create table thread_items (thread_id text, rollout_ordinal int, created_at_ms int, item_type text, item_json text)')
+            rows = [
+                ('userMessage', {'id':'u1','content':[{'type':'text','text':'Map the cable'}]}),
+                ('agentMessage', {'id':'c1','text':'Working','phase':'commentary'}),
+                ('agentMessage', {'id':'a1','text':'Which jack is empty?','phase':'final_answer','delivery':'async','questions':[{'title':'Which jack?'}]}),
+                ('userMessage', {'id':'h1','content':[{'type':'text','text':'<heartbeat>check again</heartbeat>'}]}),
+                ('commandExecution', {'id':'tool','aggregatedOutput':'private irrelevant output'})]
+            db.executemany('insert into thread_items values (?,?,?,?,?)', [('main',i,i*1000,t,json.dumps(v)) for i,(t,v) in enumerate(rows,1)])
+
+            db.commit()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_codex_reads_only_main_conversation_and_keeps_async_question(self):
+        result = native.read_codex(self.home)
+        self.assertEqual(len(result['conversations']),1)
+        c = result['conversations'][0]
+        self.assertEqual(c['title'],'Network')
+        self.assertEqual([(m['id'],m['role'],m['text']) for m in c['messages']], [('u1','user','Map the cable'),('a1','assistant','Which jack is empty?')])
+        self.assertFalse(result['complete'])
+        self.assertIn('live_approvals_unverified',result['issues'])
+        # The production reader must never create a journal or mutate native data.
+        with closing(sqlite3.connect(self.root / 'state_5.sqlite')) as db:
+            self.assertEqual(db.execute('select count(*) from threads').fetchone()[0],3)
+
+    def test_missing_or_changed_native_database_is_failure_not_empty_success(self):
+        (self.root / 'thread_history_1.sqlite').unlink()
+        with self.assertRaises((OSError,sqlite3.Error,ValueError)):
+            native.read_codex(self.home)
+        self.assertFalse((self.root / 'thread_history_1.sqlite').exists())
+
+    def test_codex_discovery_limit_is_reported(self):
+        with closing(sqlite3.connect(self.root / 'state_5.sqlite')) as db:
+            db.execute("insert into threads values ('second','Second','','vscode','user',0,8)")
+            db.commit()
+        self.assertIn('session_limit',native.read_codex(self.home,limit=1)['issues'])
+
+    def test_claude_extracts_text_and_question_tools_without_running_agent(self):
+        info = SimpleNamespace(session_id='session', custom_title='Research',summary='Auto title',cwd='/project',last_modified=10000,tag=None)
+        messages = [SimpleNamespace(type='user',uuid='u',message={'content':'Please research'}), SimpleNamespace(type='assistant',uuid='a',message={'content':[{'type':'thinking','thinking':'never export this'}, {'type':'text','text':'Need your choice'}, {'type':'tool_use','name':'AskUserQuestion','id':'q','input':{'questions':[{'question':'Which option?'}]}}]})]
+        c = native.claude_conversation(info,messages)
+        self.assertEqual(c['title'],'Research')
+        self.assertEqual(c['messages'][0]['text'],'Please research')
+        self.assertIn('Which option?',c['messages'][1]['text'])
+        self.assertNotIn('never export',json.dumps(c))
+        self.assertEqual(c['source'],'claude')
+
+    def test_meaningful_revision_ignores_heartbeat_but_changes_on_real_reply(self):
+        msgs=[{'id':'a','role':'assistant','text':'Measure the wall','time':1}]
+        a=native.conversation('codex','s','Name',msgs)
+        b=native.conversation('codex','s','Name',msgs+[{'id':'h','role':'user','text':'<heartbeat>tick</heartbeat>','time':2}])
+        c=native.conversation('codex','s','Name',msgs+[{'id':'u','role':'user','text':'Done','time':3}])
+        self.assertEqual(a['revision'],b['revision'])
+        self.assertNotEqual(a['revision'],c['revision'])
+
+    def test_oversize_evidence_is_explicitly_incomplete(self):
+        with closing(sqlite3.connect(self.root / 'thread_history_1.sqlite')) as db:
+            db.execute('insert into thread_items values (?,?,?,?,?)', ('main',99,99000,'agentMessage',json.dumps({'id':'big','phase':'final_answer','text':'x'*100000})))
+            db.commit()
+        c=native.read_codex(self.home)['conversations'][0]
+        self.assertTrue(c['truncated'])
+
+
+if __name__ == '__main__':
+    unittest.main()
