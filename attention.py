@@ -1,0 +1,56 @@
+"""Choose display state from a verified, read-only human-needed snapshot."""
+import math
+import re
+from datetime import datetime
+
+
+def unknown():
+    return {'mode': 'unknown', 'count': 0, 'project': ''}
+
+
+def timestamp(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
+    if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
+        raise ValueError('Invalid source time')
+    return value
+
+
+def select_state(snapshot, now, max_age=180):
+    try:
+        if not isinstance(snapshot, dict) or snapshot.get('source') != 'checked' or snapshot.get('last_known'):
+            return unknown()
+        checked = timestamp(snapshot.get('checked_at'))
+        if now - checked > max_age or checked - now > 10:
+            return unknown()
+        rows = snapshot.get('items')
+        if not isinstance(rows, list):
+            return unknown()
+        requests = {}
+        seen = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                return unknown()
+            identity = row.get('request_id')
+            state = row.get('state')
+            if not isinstance(identity, str) or not identity or not isinstance(state, str) or state not in {'needs_you','conflict','answer_conflict','uncertain_action','awaiting_pickup','answered','acknowledged','resumed','completed','withdrawn','cancelled','snoozed'}:
+                return unknown()
+            if identity in seen and seen[identity] != row:
+                return unknown()
+            seen[identity] = row
+            if row.get('demo') or str(row.get('agent_name', '')).upper().startswith('DEMO') or str(row.get('decision', '')).startswith('[LIVE DEMO'):
+                continue
+            if state not in {'needs_you','conflict','answer_conflict','uncertain_action'}:
+                continue
+            requests[identity] = row
+        all_pending = list(requests.values())
+        pending = [r for r in all_pending if timestamp(r.get('snoozed_until', 0)) <= now]
+        if not pending:
+            return {'mode': 'snoozed' if all_pending else 'idle', 'count': len(all_pending), 'project': ''}
+        pending.sort(key=lambda r: (r.get('urgency') != 'urgent', timestamp(r.get('created_at') or 0), r['request_id']))
+        first = pending[0]
+        project = re.sub('[^A-Z0-9 ]', '', str(first.get('project') or first.get('agent_name') or 'AGENT').upper())
+        project = ' '.join(project.split())[:7] or 'AGENT'
+        return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project}
+    except (ValueError, TypeError, OverflowError):
+        return unknown()

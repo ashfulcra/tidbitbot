@@ -1,0 +1,7 @@
+{
+  "owner_id": "YOUR_OWNER_UUID",
+  "project_id": "YOUR_OWNED_DEPLOYMENT_UUID",
+  "origin": "https://your-inbox.my.fulcra.ai",
+  "annotation_id": "MomentAnnotation/YOUR_ANNOTATION_UUID",
+  "cli": "/absolute/path/to/fulcra-api"
+}

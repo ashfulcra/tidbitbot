@@ -1,0 +1,83 @@
+"""Render the approved robot expressions as hardware-sized animated WebP."""
+import io
+import json
+import math
+from pathlib import Path
+from PIL import Image, ImageDraw
+
+FONT = json.loads(Path(__file__).with_name('font.json').read_text())
+FONT['+'] = ['00000','00100','00100','11111','00100','00100','00000']
+COLORS = {'idle': '#76e4e8', 'attention': '#ffc65f', 'urgent': '#ff856b', 'snoozed': '#789daf', 'unknown': '#899da3'}
+
+
+def label(image, value, y, color):
+    rows = [FONT.get(c, FONT[' ']) for c in value]
+    width = sum(len(r[0])+1 for r in rows)-1
+    x = max(0, (64-width)//2)
+    for glyph in rows:
+        for dy, row in enumerate(glyph):
+            for dx, bit in enumerate(row):
+                if bit == '1' and 0 <= x+dx < 64 and 0 <= y+dy < 32:
+                    image.putpixel((x+dx, y+dy), color)
+        x += len(glyph[0])+1
+
+
+def idle_pose(seconds):
+    t = seconds % 15
+    stops = [(0,0,0),(2,0,0),(2.35,-4,0),(4.4,-4,0),(4.75,0,0),(6.2,0,0),(6.55,4,-2),(8.4,4,-2),(8.75,4,1),(10.6,4,1),(10.95,0,0),(15,0,0)]
+    for a,b in zip(stops, stops[1:]):
+        if t <= b[0]:
+            u=(t-a[0])/(b[0]-a[0]);u=u*u*(3-2*u)
+            x=round(a[1]+(b[1]-a[1])*u);y=round(a[2]+(b[2]-a[2])*u)
+            break
+    blink=max([0]+[max(0,1-abs(t-at)/.15) for at in [1.2,5.3,9.4,9.8,13.4]])
+    return x,y,max(2,round(14*(1-blink)))
+
+
+def frame(state, seconds):
+    mode=state.get('mode','unknown')
+    if mode not in COLORS: mode='unknown'
+    image=Image.new('RGB',(64,32),'black');draw=ImageDraw.Draw(image)
+    from PIL import ImageColor
+    color=ImageColor.getrgb(COLORS[mode])
+    if mode=='idle':
+        dx,dy,height=idle_pose(seconds)
+        for center in [19,45]:
+            top=16-math.ceil(height/2)+dy
+            draw.rounded_rectangle((center-7+dx,top,center+6+dx,top+height-1),radius=min(2,height//2),fill=color)
+        return image
+    if mode=='unknown':
+        label(image,'INBOX',1,color)
+        for left in [14,39]:draw.rounded_rectangle((left,13,left+10,16),radius=1,fill=color)
+        label(image,'OFFLINE',25,color)
+        return image
+    sleeping=mode=='snoozed'
+    label(image,'PAUSED' if sleeping else 'NEEDS YOU',1,color)
+    blink=abs(seconds%7.5-5.8)<.12
+    height=2 if blink else 4 if sleeping else round(8+2*math.sin(min(seconds,.8)/.8*math.pi)) if seconds<.8 else 8
+    top=15-height//2
+    for left in [14,39]:draw.rounded_rectangle((left,top,left+10,top+height-1),radius=min(1,height//2),fill=color)
+    if mode=='urgent':
+        draw.line((14,9,24,7),fill=color);draw.line((39,7,49,9),fill=color)
+        draw.line((31,12,31,16),fill=color);draw.point((31,19),fill=color)
+    elif not sleeping:
+        draw.line((15,9,23,9),fill=color);draw.line((40,8,48,8),fill=color)
+    if not sleeping:
+        draw.line((2,13,2,11,4,11),fill=color);draw.line((59,20,61,20,61,18),fill=color)
+    count=min(int(state.get('count',0)),99)
+    footer='PAUSED' if sleeping else (state.get('project','AGENT')[:6]+' '+str(count)).strip()
+    label(image,footer,25,color)
+    return image
+
+
+def render_animation(state):
+    mode=state.get('mode')
+    count=150 if mode=='idle' else 75 if mode in ('attention','urgent') else 1
+    frames=[frame(state,i/10) for i in range(count)]
+    if state.get('preview'):
+        for image in frames:
+            ImageDraw.Draw(image).rectangle((0,0,63,7),fill='black')
+            label(image,'TEST',0,(160,180,190))
+    out=io.BytesIO()
+    frames[0].save(out,format='WEBP',save_all=True,append_images=frames[1:],duration=100,loop=0,lossless=True,method=4)
+    return out.getvalue()

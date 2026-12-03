@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+config.json
+snapshot.json
+preview.json
+*.db
+*.log
+*.bin
+*.tar
+*.zip
+.DS_Store
