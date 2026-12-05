@@ -4,19 +4,47 @@ import json
 import math
 from pathlib import Path
 from PIL import Image, ImageDraw
+from display_text import display_text
 
 FONT = json.loads(Path(__file__).with_name('font.json').read_text())
 FONT['/'] = ['00001','00001','00010','00100','01000','10000','10000']
 FONT['+'] = ['00000','00100','00100','11111','00100','00100','00000']
+FONT['-'] = ['00000','00000','00000','11111','00000','00000','00000']
+FONT['?'] = ['01110','10001','00001','00010','00100','00000','00100']
+FONT['.'] = ['0','0','0','0','0','0','1']
+FONT["'"] = ['1','1','0','0','0','0','0']
 COLORS = {'idle': '#00f0ff', 'attention': '#00f0ff', 'urgent': '#ff2bd6', 'snoozed': '#7d8cff', 'unknown': '#697e95'}
 COLOR_KEYS = set(COLORS) | {'accent','text','label'}
 
 
-def label(image, value, y, color):
+def text_width(value):
+    return max(0,sum(len(FONT.get(c,FONT[' '])[0])+1 for c in value)-1)
+
+
+def footer_text(state):
+    name=display_text(state.get('agent_label') or state.get('project') or 'AGENT',72)
+    detail=display_text(state.get('request_text',''),120)
+    return str(state.get('agent_index',1))+'/'+str(state.get('agent_count',1))+' '+name+(': '+detail if detail else '')
+
+
+def animation_seconds(state):
+    if state.get('mode')=='idle':return 15
+    if state.get('mode') not in ('attention','urgent'):return .1
+    footer=footer_text(state)
+    if state.get('request_text') or text_width(footer)>64:
+        return max(7.5,1.6+(text_width(footer)+16)/24)
+    return 7.5
+
+
+def label(image, value, y, color, offset_x=None):
     rows = [FONT.get(c, FONT[' ']) for c in value]
     width = sum(len(r[0])+1 for r in rows)-1
-    x = max(0, (64-width)//2)
+    x = max(0, (64-width)//2) if offset_x is None else offset_x
     for glyph in rows:
+        if x>63:break
+        if x+len(glyph[0])<0:
+            x+=len(glyph[0])+1
+            continue
         for dy, row in enumerate(glyph):
             for dx, bit in enumerate(row):
                 if bit == '1' and 0 <= x+dx < 64 and 0 <= y+dy < 32:
@@ -75,18 +103,16 @@ def frame(state, seconds, colors=None):
         draw.line((2,13,2,11,4,11),fill=accent);draw.line((59,20,61,20,61,18),fill=accent)
     footer='PAUSED'
     if not sleeping:
-        footer=str(state.get('agent_index',1))+'/'+str(state.get('agent_count',1))+' '
-        for character in state.get('project','AGENT'):
-            candidate=footer+character
-            if sum(len(FONT.get(c,FONT[' '])[0])+1 for c in candidate)-1>64:break
-            footer=candidate
-    label(image,footer,25,color if sleeping else caption)
+        footer=footer_text(state)
+    scrolling=not sleeping and (state.get('request_text') or text_width(footer)>64)
+    offset=-max(0,math.floor(((seconds%animation_seconds(state))-.8)*24)) if scrolling else None
+    label(image,footer,25,color if sleeping else caption,offset_x=offset)
     return image
 
 
 def render_animation(state, colors=None):
     mode=state.get('mode')
-    count=150 if mode=='idle' else 75 if mode in ('attention','urgent') else 1
+    count=math.ceil(animation_seconds(state)*10)
     frames=[frame(state,i/10,colors=colors) for i in range(count)]
     if state.get('preview'):
         for image in frames:

@@ -51,6 +51,13 @@ class NativeInboxStateTests(unittest.TestCase):
         self.assertEqual(select_state({'source':'checked','checked_at':1000,'items':[row]},1001)['mode'],'idle')
 
 class RotationTests(unittest.TestCase):
+    def test_full_footer_abbreviates_singularity_and_carries_request_context(self):
+        row={'request_id':'a','agent_name':'Singularity Duet Worker','state':'needs_you','decision':'Approve the Singularity network change'}
+        state=select_state({'source':'checked','checked_at':1000,'items':[row]},1001)
+        self.assertEqual(state['agent_label'],'SS DUET WORKER')
+        self.assertEqual(state['request_text'],'APPROVE THE SS NETWORK CHANGE')
+        self.assertTrue(state['project'].startswith('SS '))
+
     def test_every_waiting_agent_gets_a_turn_without_duplicate_questions_dominating(self):
         rows=[{'request_id':'a1','agent_name':'Alpha','state':'needs_you','created_at':1},
               {'request_id':'a2','agent_name':'Alpha','state':'needs_you','created_at':2},

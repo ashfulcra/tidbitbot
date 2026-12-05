@@ -3,6 +3,7 @@ import argparse
 import hmac
 import ipaddress
 import json
+import math
 import os
 import re
 import stat
@@ -13,7 +14,7 @@ from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from attention import select_state
-from render import COLOR_KEYS, render_animation
+from render import COLOR_KEYS, render_animation, animation_seconds
 
 PREVIEW_MODES={'idle','attention','urgent','snoozed','unknown'}
 
@@ -83,7 +84,7 @@ def make_server(config,clock=time.monotonic):
     if type(brightness) is not int or not 0<=brightness<=100 or type(dwell) is not int or not 1<=dwell<=300:raise ValueError('Invalid display settings')
     colors=config.get('colors',{})
     if not isinstance(colors,dict) or any(k not in COLOR_KEYS or not isinstance(v,str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',v) for k,v in colors.items()):raise ValueError('Invalid display colors')
-    rotation={'slot':0,'last_delivery':None};delivery_lock=threading.Lock()
+    rotation={'slot':0,'last_delivery':None,'dwell':dwell,'content':None};delivery_lock=threading.Lock()
     token=config['image_token']
     if not isinstance(token,str) or len(token)<32:raise ValueError('Image token too short')
     cache=OrderedDict();lock=threading.Lock();observed={'last_device_fetch':None,'last_device_ip':None,'device_fetches':0}
@@ -120,7 +121,7 @@ def make_server(config,clock=time.monotonic):
         def do_GET(self):
             if self.path=='/health' and ipaddress.ip_address(self.client_address[0]).is_loopback:
                 current,preview=state()
-                with lock: health={**current,'preview':preview,**observed}
+                with lock: health={**{k:v for k,v in current.items() if k!='request_text'},'preview':preview,**observed}
                 self.send(200,json.dumps(health).encode());return
             wanted='/display/'+token+'.webp'
             if not hmac.compare_digest(self.path.encode(),wanted.encode()):
@@ -129,23 +130,26 @@ def make_server(config,clock=time.monotonic):
             # Immediate retries reuse the same turn without extending its dwell.
             with delivery_lock:
                 with lock:
-                    slot=rotation['slot'];last=rotation['last_delivery']
-                advance=last is not None and clock()-last>=dwell
+                    slot=rotation['slot'];last=rotation['last_delivery'];last_dwell=rotation['dwell']
+                advance=last is not None and clock()-last>=last_dwell
                 selected_slot=slot+1 if advance else slot
                 current,preview=state(selected_slot)
-                key=(current['mode'],current['count'],current['project'],current.get('agent_index'),current.get('agent_count'),current.get('partial',False),preview)
+                key=(current['mode'],current['count'],current['project'],current.get('agent_label'),current.get('request_text'),current.get('agent_index'),current.get('agent_count'),current.get('partial',False),preview)
+                content=(current['project'],current.get('agent_label'),current.get('request_text'))
+                display_dwell=max(dwell,math.ceil(animation_seconds(current)))
                 with lock:
                     if key not in cache:
                         cache[key]=render_animation(current,colors=colors)
                         while len(cache)>16:cache.popitem(last=False)
                     blob=cache[key]
-                self.send(200,blob,'image/webp',{'Tronbyt-Dwell-Secs':str(dwell),'Tronbyt-Brightness':str(brightness)})
+                self.send(200,blob,'image/webp',{'Tronbyt-Dwell-Secs':str(display_dwell),'Tronbyt-Brightness':str(brightness)})
                 with lock:
                     if not preview:
                         if current['mode'] in ('attention','urgent'):
                             rotation['slot']=selected_slot
-                            if last is None or advance:rotation['last_delivery']=clock()
-                        else:rotation.update(slot=0,last_delivery=None)
+                            if last is None or advance or rotation['content']!=content:
+                                rotation.update(last_delivery=clock(),dwell=display_dwell,content=content)
+                        else:rotation.update(slot=0,last_delivery=None,dwell=dwell,content=None)
                     if not ipaddress.ip_address(self.client_address[0]).is_loopback:
                         observed.update(last_device_fetch=time.time(),last_device_ip=self.client_address[0],device_fetches=observed['device_fetches']+1)
     server=BoundedHTTPServer((config.get('bind','0.0.0.0'),config.get('port',8768)),Handler,config.get('max_workers',16))

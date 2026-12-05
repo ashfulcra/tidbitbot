@@ -36,6 +36,22 @@ class PreviewTests(unittest.TestCase):
             self.assertIsNotNone(ImageChops.difference(normal,preview).getbbox())
 
 class PaletteTests(unittest.TestCase):
+    def test_request_footer_moves_but_stays_in_bottom_row(self):
+        from render import frame
+        state={'mode':'attention','count':1,'project':'SS','agent_label':'SS NETWORK','request_text':'CHECK PATCH PANEL JACKS 16 TO 23'}
+        a=frame(state,2);b=frame(state,3)
+        self.assertNotEqual(a.crop((0,25,64,32)).tobytes(),b.crop((0,25,64,32)).tobytes())
+        self.assertEqual(a.crop((0,0,64,25)).tobytes(),b.crop((0,0,64,25)).tobytes())
+
+    def test_long_footer_has_enough_animation_time_to_read_entire_request(self):
+        from render import footer_text,text_width
+        state={'mode':'attention','count':1,'agent_label':'SS NETWORK','request_text':'PLEASE CHECK WHICH PATCH PANEL JACKS ARE OCCUPIED BEFORE WE MOVE THE CABLES'}
+        image=Image.open(io.BytesIO(render_animation(state)))
+        duration=0
+        for i in range(image.n_frames):image.seek(i);image.load();duration+=image.info.get('duration',100)
+        self.assertGreaterEqual(duration/1000,1.6+(text_width(footer_text(state))+16)/24)
+        self.assertLess(len(render_animation(state)),450000)
+
     def test_configured_palette_changes_actual_pixels_and_keeps_other_renders_independent(self):
         state={'mode':'attention','count':2,'project':'ALPHA'}
         custom=Image.open(io.BytesIO(render_animation(state,colors={'attention':'#c4a7ff'}))).convert('RGB')

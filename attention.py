@@ -2,6 +2,7 @@
 import math
 import re
 from datetime import datetime
+from display_text import display_text
 
 
 def unknown():
@@ -63,8 +64,10 @@ def select_state(snapshot, now, max_age=180, rotation_slot=0):
             agents.setdefault(key,row)
         index=rotation_slot % len(agents)
         first=list(agents.values())[index]
-        project = re.sub('[^A-Z0-9 ]', '', str(first.get('agent_name') or first.get('project') or 'AGENT').upper())
+        agent_label=display_text(first.get('agent_name') or first.get('project') or 'AGENT',72) or 'AGENT'
+        request_text=next((display_text(first.get(k)) for k in ('decision','question','summary') if isinstance(first.get(k),str) and first[k].strip()),'')
+        project = re.sub('[^A-Z0-9 ]', '', agent_label)
         project = ' '.join(project.split())[:7] or 'AGENT'
-        return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project, 'agent_index':index+1, 'agent_count':len(agents),**metadata}
+        return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project, 'agent_label':agent_label,'request_text':request_text, 'agent_index':index+1, 'agent_count':len(agents),**metadata}
     except (ValueError, TypeError, OverflowError):
         return unknown()

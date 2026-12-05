@@ -3,6 +3,42 @@ from pathlib import Path
 from server import make_server,write_preview
 
 class ServerTests(unittest.TestCase):
+    def test_scroll_completes_before_rotation_and_new_request_invalidates_image_cache(self):
+        from render import animation_seconds
+        from attention import select_state
+        now=[0.0]
+        rows=[{'request_id':'a','agent_name':'Singularity Network','state':'needs_you','created_at':1,'decision':'Please identify all the occupied lower patch panel jacks before we rearrange any network cables'},
+              {'request_id':'b','agent_name':'Beta','state':'needs_you','created_at':2,'decision':'Approve the change'}]
+        snapshot={'source':'checked','checked_at':time.time(),'items':rows}
+        self.snapshot.write_text(json.dumps(snapshot))
+        self.server.shutdown();self.server.server_close()
+        self.server=make_server({'bind':'127.0.0.1','port':0,'image_token':self.token,'snapshot_path':str(self.snapshot),'preview_path':str(self.preview)},clock=lambda:now[0])
+        threading.Thread(target=self.server.serve_forever,daemon=True).start()
+        self.url='http://127.0.0.1:'+str(self.server.server_port)
+        _,headers,first=self.get('/display/'+self.token+'.webp')
+        dwell=int(headers['Tronbyt-Dwell-Secs'])
+        expected=animation_seconds(select_state(snapshot,time.time()))
+        self.assertGreater(dwell,15)
+        self.assertGreaterEqual(dwell,expected)
+        now[0]=15.1
+        rows.append({'request_id':'c','agent_name':'Gamma','state':'needs_you','created_at':3})
+        self.snapshot.write_text(json.dumps(snapshot))
+        self.get('/display/'+self.token+'.webp')
+        self.assertEqual(json.loads(self.get('/health')[2])['agent_index'],1)
+        now[0]=dwell+.1
+        self.get('/display/'+self.token+'.webp')
+        self.assertEqual(json.loads(self.get('/health')[2])['agent_index'],2)
+        rows.pop()
+        self.snapshot.write_text(json.dumps(snapshot))
+        self.assertNotIn('request_text',json.loads(self.get('/health')[2]))
+        # Return to the first agent and change only the request text.
+        now[0]+=20
+        _,_,before=self.get('/display/'+self.token+'.webp')
+        rows[0]['decision']='Please confirm the new access point location.'
+        self.snapshot.write_text(json.dumps(snapshot))
+        _,_,after=self.get('/display/'+self.token+'.webp')
+        self.assertNotEqual(before,after)
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
         self.snapshot=self.root/'snapshot.json';self.preview=self.root/'preview.json'

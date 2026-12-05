@@ -6,6 +6,8 @@ When the inbox is checked and quiet, its eyes blink and look around. When a real
 
 The display is read-only: it does not answer questions, approve actions, start agents or control other devices.
 
+The bottom row scrolls the agent name and a request excerpt, for example `1/3 SS NETWORK: CHECK PATCH-PANEL JACKS`. “Singularity” is always abbreviated to “SS.” The marquee moves at 24 pixels per second with a short pause at the beginning and end. Its animation and display dwell extend as needed so the full line passes before the carousel switches agents. Changed request text refreshes the image and restarts its reading time. Display excerpts are bounded to 120 characters; full agent labels to 72. Images now contain request context, so keep the image URL private. The loopback health response omits request text.
+
 ## How it works
 
 A Python service renders 64 × 32 animated WebP images. A Tidbyt running compatible [Tronbyt firmware](https://github.com/tronbyt/firmware) fetches them over your local network. The image service and optional inbox refresher run in one process; a model is not polled to animate the eyes.
