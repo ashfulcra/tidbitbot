@@ -1,0 +1,47 @@
+import unittest
+from PIL import ImageChops
+from render import frame,animation_seconds,reading_seconds
+from takeovers import schedule,timeline
+
+
+class TakeoverTests(unittest.TestCase):
+    def state(self,**kw):
+        return {'mode':'attention','count':4,'agent_label':'SS NETWORK','request_text':'PLEASE REVIEW THE PATCH PANEL CHANGES BEFORE WE MOVE THE CABLES','visual_round':0,**kw}
+
+    def test_intro_really_uses_entire_screen_and_changes_color(self):
+        a=frame(self.state(),0)
+        b=frame(self.state(),.9)
+        self.assertGreater(sum(p!=(0,0,0) for p in a.getdata()),1400)
+        self.assertGreater(sum(x!=y for x,y in zip(a.getdata(),b.getdata())),900)
+        self.assertIsNotNone(ImageChops.difference(a,b).crop((0,0,64,8)).getbbox())
+        self.assertIsNotNone(ImageChops.difference(a,b).crop((0,25,64,32)).getbbox())
+
+    def test_takeovers_pause_content_time_instead_of_skipping_request(self):
+        s=self.state();duration=reading_seconds(s);events=schedule(s,duration)
+        self.assertEqual(timeline(s,0,duration)['kind'],'takeover')
+        intro_end=events[0][1]
+        self.assertEqual(timeline(s,intro_end,duration)['reading_time'],0)
+        for start,end,at in events[1:]:
+            self.assertAlmostEqual(timeline(s,start+.1,duration)['reading_time'],at)
+            self.assertAlmostEqual(timeline(s,end,duration)['reading_time'],at)
+        self.assertAlmostEqual(animation_seconds(s),duration+sum(b-a for a,b,_ in events))
+
+    def test_severity_changes_palette_and_takeover_frequency(self):
+        cases=[self.state(),self.state(alert_severity='warning'),self.state(mode='urgent',alert_severity='urgent')]
+        self.assertEqual(len({frame(s,0).tobytes() for s in cases}),3)
+        counts=[len(schedule(s,48)) for s in cases]
+        self.assertGreater(counts[1],counts[0])
+        self.assertGreater(counts[2],counts[1])
+
+    def test_layout_and_color_change_on_next_takeover(self):
+        s=self.state();a=frame(s,0);b=frame({**s,'visual_round':1},0)
+        self.assertGreater(sum(x!=y for x,y in zip(a.getdata(),b.getdata())),400)
+
+    def test_unknown_idle_and_paused_never_get_takeovers(self):
+        for mode in ['unknown','idle','snoozed']:
+            self.assertEqual(schedule(self.state(mode=mode),30),[])
+
+    def test_old_waits_get_more_reminders_without_becoming_urgent(self):
+        normal=self.state();older=self.state(reminder_level=2)
+        self.assertGreater(len(schedule(older,48)),len(schedule(normal,48)))
+        self.assertEqual(older['mode'],'attention')

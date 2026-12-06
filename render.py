@@ -6,6 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 from display_text import display_text
 from effects import draw_alert, scene_index, CALLOUTS
+from takeovers import timeline,total_seconds,draw_takeover
 
 FONT = json.loads(Path(__file__).with_name('font.json').read_text())
 FONT['/'] = ['00001','00001','00010','00100','01000','10000','10000']
@@ -28,13 +29,17 @@ def footer_text(state):
     return str(state.get('agent_index',1))+'/'+str(state.get('agent_count',1))+' '+name+(': '+detail if detail else '')
 
 
-def animation_seconds(state):
+def reading_seconds(state):
     if state.get('mode')=='idle':return 15
     if state.get('mode') not in ('attention','urgent'):return .1
     footer=footer_text(state)
     if state.get('request_text') or text_width(footer)>64:
         return max(7.5,1.6+(text_width(footer)+16)/24)
     return 7.5
+
+
+def animation_seconds(state):
+    return total_seconds(state,reading_seconds(state))
 
 
 def label(image, value, y, color, offset_x=None):
@@ -92,6 +97,11 @@ def frame(state, seconds, colors=None):
         label(image,'OFFLINE',25,color)
         return image
     sleeping=mode=='snoozed'
+    if not sleeping:
+        event=timeline(state,seconds,reading_seconds(state))
+        if event['kind']=='takeover':
+            return draw_takeover(image,state,event,FONT,color,accent,caption,text)
+        seconds=event['reading_time']
     count=max(0,int(state.get('count',0)))
     total_label=str(count)+' WAITING' if count<=99 else '99+ WAIT'
     if not sleeping and 1.2<seconds%8<2.7:
@@ -106,7 +116,7 @@ def frame(state, seconds, colors=None):
     if not sleeping:
         footer=footer_text(state)
     scrolling=not sleeping and (state.get('request_text') or text_width(footer)>64)
-    offset=-max(0,math.floor(((seconds%animation_seconds(state))-.8)*24)) if scrolling else None
+    offset=-max(0,math.floor(((seconds%reading_seconds(state))-.8)*24)) if scrolling else None
     label(image,footer,25,color if sleeping else caption,offset_x=offset)
     return image
 

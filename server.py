@@ -135,8 +135,8 @@ def make_server(config,clock=time.monotonic):
                 advance=last is not None and clock()-last>=last_dwell
                 selected_slot=slot+1 if advance else slot
                 current,preview=state(selected_slot)
-                key=(current['mode'],current['count'],current['project'],current.get('agent_label'),current.get('request_text'),current.get('agent_index'),current.get('agent_count'),current.get('partial',False),current.get('visual_round'),current.get('reminder_level'),preview)
-                content=(current['project'],current.get('agent_label'),current.get('request_text'))
+                key=(current['mode'],current['count'],current['project'],current.get('agent_label'),current.get('request_text'),current.get('agent_index'),current.get('agent_count'),current.get('partial',False),current.get('visual_round'),current.get('reminder_level'),current.get('alert_severity'),preview)
+                content=(current['project'],current.get('agent_label'),current.get('request_text'),current.get('alert_severity'),current.get('reminder_level'))
                 display_dwell=max(dwell,math.ceil(animation_seconds(current)))
                 with lock:
                     if key not in cache:

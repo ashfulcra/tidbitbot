@@ -51,6 +51,10 @@ class NativeInboxStateTests(unittest.TestCase):
         self.assertEqual(select_state({'source':'checked','checked_at':1000,'items':[row]},1001)['mode'],'idle')
 
 class RotationTests(unittest.TestCase):
+    def test_actual_source_severity_is_preserved_for_full_screen_alerts(self):
+        for row,expected in [({'state':'needs_you'},'normal'),({'state':'conflict'},'warning'),({'state':'uncertain_action'},'warning'),({'state':'needs_you','urgency':'urgent'},'urgent')]:
+            s=select_state({'source':'checked','checked_at':1000,'items':[{'request_id':'a',**row}]},1001)
+            self.assertEqual(s['alert_severity'],expected)
     def test_waiting_age_adds_bounded_reminder_emphasis_without_inventing_urgency(self):
         row={'request_id':'a','agent_name':'Alpha','state':'needs_you','created_at':100}
         levels=[]

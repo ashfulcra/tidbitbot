@@ -3,6 +3,20 @@ from pathlib import Path
 from server import make_server,write_preview
 
 class ServerTests(unittest.TestCase):
+    def test_severity_change_restarts_reading_time_for_longer_takeover_sequence(self):
+        now=[0.0]
+        rows=[{'request_id':'a','agent_name':'Alpha','state':'needs_you','created_at':1,'decision':'Please review all of the network cabling changes and tell me which ones to apply'},
+              {'request_id':'b','agent_name':'Beta','state':'needs_you','created_at':2}]
+        snapshot={'source':'checked','checked_at':time.time(),'items':rows};self.snapshot.write_text(json.dumps(snapshot))
+        self.server.shutdown();self.server.server_close()
+        self.server=make_server({'bind':'127.0.0.1','port':0,'image_token':self.token,'snapshot_path':str(self.snapshot),'preview_path':str(self.preview)},clock=lambda:now[0])
+        threading.Thread(target=self.server.serve_forever,daemon=True).start();self.url='http://127.0.0.1:'+str(self.server.server_port)
+        _,headers,_=self.get('/display/'+self.token+'.webp');old_dwell=int(headers['Tronbyt-Dwell-Secs'])
+        now[0]=5;rows[0]['state']='conflict';self.snapshot.write_text(json.dumps(snapshot))
+        self.get('/display/'+self.token+'.webp')
+        now[0]=old_dwell+.1;self.get('/display/'+self.token+'.webp')
+        self.assertEqual(json.loads(self.get('/health')[2])['agent_index'],1)
+
     def test_scroll_completes_before_rotation_and_new_request_invalidates_image_cache(self):
         from render import animation_seconds
         from attention import select_state

@@ -54,10 +54,11 @@ class PaletteTests(unittest.TestCase):
         self.assertLess(len(render_animation(state)),450000)
 
     def test_configured_palette_changes_actual_pixels_and_keeps_other_renders_independent(self):
+        from render import frame
         state={'mode':'attention','count':2,'project':'ALPHA'}
-        custom=Image.open(io.BytesIO(render_animation(state,colors={'attention':'#c4a7ff'}))).convert('RGB')
+        custom=frame(state,6,colors={'attention':'#c4a7ff'})
         self.assertIn((196,167,255),custom.getdata())
-        default=Image.open(io.BytesIO(render_animation(state))).convert('RGB')
+        default=frame(state,6)
         self.assertIn((0,240,255),default.getdata())
         self.assertNotIn((196,167,255),default.getdata())
 
@@ -68,7 +69,8 @@ class PaletteTests(unittest.TestCase):
         self.assertNotEqual(first,second)
 
     def test_electric_robot_palette_has_cyan_eyes_magenta_accents_and_violet_labels(self):
-        pixels=Image.open(io.BytesIO(render_animation({'mode':'attention','count':4,'project':'ALPHA','agent_index':1,'agent_count':4}))).convert('RGB')
+        from render import frame
+        pixels=frame({'mode':'attention','count':4,'project':'ALPHA','agent_index':1,'agent_count':4},6)
         for color in [(0,240,255),(255,43,214),(170,124,255),(221,251,255)]:
             self.assertIn(color,pixels.getdata())
 
@@ -91,8 +93,8 @@ class AttentionVarietyTests(unittest.TestCase):
     def test_reminder_emphasis_changes_face_without_relabeling_urgency(self):
         from render import frame
         s={'mode':'attention','count':1,'project':'SS','visual_variant':2}
-        a=frame({**s,'reminder_level':0},2)
-        b=frame({**s,'reminder_level':2},2)
+        a=frame({**s,'reminder_level':0},6)
+        b=frame({**s,'reminder_level':2},6)
         self.assertNotEqual(a.crop((0,8,64,24)).tobytes(),b.crop((0,8,64,24)).tobytes())
         self.assertEqual(a.crop((0,25,64,32)).tobytes(),b.crop((0,25,64,32)).tobytes())
 
