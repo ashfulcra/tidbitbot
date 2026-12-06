@@ -100,6 +100,7 @@ def make_server(config,clock=time.monotonic):
             feed=snapshot.get('_feed') if isinstance(snapshot,dict) else None
             if not isinstance(feed,dict) or feed.get('binding')!=expected:snapshot=None
         current=select_state(snapshot,time.time(),rotation_slot=slot)
+        if current['mode'] in ('attention','urgent'):current['visual_round']=(slot//current['agent_count'])%6
         preview=read_json(config['preview_path'])
         if isinstance(preview,dict) and isinstance(preview.get('mode'),str) and preview.get('mode') in PREVIEW_MODES:
             end=preview.get('expires_at')
@@ -134,7 +135,7 @@ def make_server(config,clock=time.monotonic):
                 advance=last is not None and clock()-last>=last_dwell
                 selected_slot=slot+1 if advance else slot
                 current,preview=state(selected_slot)
-                key=(current['mode'],current['count'],current['project'],current.get('agent_label'),current.get('request_text'),current.get('agent_index'),current.get('agent_count'),current.get('partial',False),preview)
+                key=(current['mode'],current['count'],current['project'],current.get('agent_label'),current.get('request_text'),current.get('agent_index'),current.get('agent_count'),current.get('partial',False),current.get('visual_round'),current.get('reminder_level'),preview)
                 content=(current['project'],current.get('agent_label'),current.get('request_text'))
                 display_dwell=max(dwell,math.ceil(animation_seconds(current)))
                 with lock:

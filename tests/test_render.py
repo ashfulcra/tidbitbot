@@ -41,7 +41,8 @@ class PaletteTests(unittest.TestCase):
         state={'mode':'attention','count':1,'project':'SS','agent_label':'SS NETWORK','request_text':'CHECK PATCH PANEL JACKS 16 TO 23'}
         a=frame(state,2);b=frame(state,3)
         self.assertNotEqual(a.crop((0,25,64,32)).tobytes(),b.crop((0,25,64,32)).tobytes())
-        self.assertEqual(a.crop((0,0,64,25)).tobytes(),b.crop((0,0,64,25)).tobytes())
+        changed=frame({**state,'request_text':'CHECK THE NEW OFFICE SWITCH'},2)
+        self.assertEqual(a.crop((0,0,64,25)).tobytes(),changed.crop((0,0,64,25)).tobytes())
 
     def test_long_footer_has_enough_animation_time_to_read_entire_request(self):
         from render import footer_text,text_width
@@ -70,3 +71,31 @@ class PaletteTests(unittest.TestCase):
         pixels=Image.open(io.BytesIO(render_animation({'mode':'attention','count':4,'project':'ALPHA','agent_index':1,'agent_count':4}))).convert('RGB')
         for color in [(0,240,255),(255,43,214),(170,124,255),(221,251,255)]:
             self.assertIn(color,pixels.getdata())
+
+
+class AttentionVarietyTests(unittest.TestCase):
+    def test_six_distinct_alert_scenes_keep_request_strip_intact(self):
+        from render import frame
+        base={'mode':'attention','count':2,'project':'SS','agent_label':'SS NETWORK','request_text':'CHECK THE CABLE'}
+        images=[frame({**base,'visual_variant':i},3) for i in range(6)]
+        self.assertEqual(len({im.crop((0,8,64,24)).tobytes() for im in images}),6)
+        self.assertEqual(len({im.crop((0,25,64,32)).tobytes() for im in images}),1)
+        self.assertEqual(len({im.crop((0,0,64,8)).tobytes() for im in images}),1)
+
+    def test_scene_changes_during_one_long_request(self):
+        from effects import scene_index
+        s={'agent_label':'SS NETWORK','visual_round':0}
+        self.assertEqual(len({scene_index(s,t) for t in [0,8,16,24,32,40]}),6)
+        self.assertNotEqual(scene_index(s,0),scene_index({**s,'visual_round':1},0))
+
+    def test_reminder_emphasis_changes_face_without_relabeling_urgency(self):
+        from render import frame
+        s={'mode':'attention','count':1,'project':'SS','visual_variant':2}
+        a=frame({**s,'reminder_level':0},2)
+        b=frame({**s,'reminder_level':2},2)
+        self.assertNotEqual(a.crop((0,8,64,24)).tobytes(),b.crop((0,8,64,24)).tobytes())
+        self.assertEqual(a.crop((0,25,64,32)).tobytes(),b.crop((0,25,64,32)).tobytes())
+
+    def test_visual_variety_is_not_applied_to_unknown_or_paused_states(self):
+        for mode in ['unknown','snoozed']:
+            self.assertEqual(render_animation({'mode':mode,'visual_round':0}),render_animation({'mode':mode,'visual_round':5,'reminder_level':2}))

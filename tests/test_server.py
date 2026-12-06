@@ -161,6 +161,38 @@ class DisplaySettingsTests(unittest.TestCase):
                 with self.assertRaises(ValueError):make_server({**config,'brightness':value})
 
 class RotationDeliveryTests(unittest.TestCase):
+    def test_each_agent_changes_opening_look_after_a_six_agent_sweep(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp);rows=[{'request_id':str(i),'agent_name':'Agent '+str(i),'state':'needs_you'} for i in range(6)]
+            (p/'s').write_text(json.dumps({'source':'checked','checked_at':time.time(),'items':rows}))
+            cfg={'image_token':'w'*40,'snapshot_path':str(p/'s'),'preview_path':str(p/'p'),'port':0,'bind':'127.0.0.1'}
+            now=[0];s=make_server(cfg,clock=lambda:now[0]);threading.Thread(target=s.serve_forever,daemon=True).start()
+            try:
+                blobs=[]
+                for i in range(7):
+                    now[0]=15*i
+                    with urllib.request.urlopen('http://127.0.0.1:'+str(s.server_port)+'/display/'+cfg['image_token']+'.webp') as r:blobs.append(r.read())
+                self.assertNotEqual(blobs[0],blobs[6])
+            finally:s.shutdown();s.server_close()
+
+    def test_one_waiting_agent_gets_all_six_looks_and_retries_retain_current_look(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp);(p/'s').write_text(json.dumps({'source':'checked','checked_at':time.time(),'items':[{'request_id':'a','agent_name':'Alpha','state':'needs_you'}]}))
+            cfg={'image_token':'v'*40,'snapshot_path':str(p/'s'),'preview_path':str(p/'p'),'port':0,'bind':'127.0.0.1'}
+            now=[0];s=make_server(cfg,clock=lambda:now[0]);threading.Thread(target=s.serve_forever,daemon=True).start()
+            try:
+                url='http://127.0.0.1:'+str(s.server_port)+'/display/'+cfg['image_token']+'.webp'
+                blobs=[]
+                for i in range(7):
+                    now[0]=15*i
+                    with urllib.request.urlopen(url) as r:blob=r.read()
+                    blobs.append(blob)
+                    now[0]+=.1
+                    with urllib.request.urlopen(url) as r:self.assertEqual(r.read(),blob)
+                self.assertEqual(len(set(blobs[:6])),6)
+                self.assertEqual(blobs[0],blobs[6])
+            finally:s.shutdown();s.server_close()
+
     def test_http_display_rotates_with_refresh_time_and_delivers_configured_colors(self):
         import io
         from PIL import Image

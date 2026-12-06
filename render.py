@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 from PIL import Image, ImageDraw
 from display_text import display_text
+from effects import draw_alert, scene_index, CALLOUTS
 
 FONT = json.loads(Path(__file__).with_name('font.json').read_text())
 FONT['/'] = ['00001','00001','00010','00100','01000','10000','10000']
@@ -76,9 +77,14 @@ def frame(state, seconds, colors=None):
     caption=ImageColor.getrgb(palette.get('label','#aa7cff'))
     if mode=='idle':
         dx,dy,height=idle_pose(seconds)
-        for center in [19,45]:
-            top=16-math.ceil(height/2)+dy
-            draw.rounded_rectangle((center-7+dx,top,center+6+dx,top+height-1),radius=min(2,height//2),fill=color)
+        for index,center in enumerate([19,45]):
+            h=2 if index==1 and 11.5<seconds%15<11.8 else height
+            top=16-math.ceil(h/2)+dy
+            draw.rounded_rectangle((center-7+dx,top,center+6+dx,top+h-1),radius=min(2,h//2),fill=color)
+        if height>4 and 6.2<seconds%15<8.5:
+            draw.line((10+dx,5+dy,22+dx,3+dy),fill=accent)
+        if height>4 and 12<seconds%15<13:
+            draw.point((31,6),fill=accent);draw.point((32,5),fill=caption)
         return image
     if mode=='unknown':
         label(image,'INBOX',1,color)
@@ -88,19 +94,14 @@ def frame(state, seconds, colors=None):
     sleeping=mode=='snoozed'
     count=max(0,int(state.get('count',0)))
     total_label=str(count)+' WAITING' if count<=99 else '99+ WAIT'
+    if not sleeping and 1.2<seconds%8<2.7:
+        total_label=CALLOUTS[scene_index(state,seconds)]
     if state.get('partial') and seconds%7.5>=3.5:total_label='PARTIAL'
     label(image,'PAUSED' if sleeping else total_label,1,color if sleeping else text)
-    blink=abs(seconds%7.5-5.8)<.12
-    height=2 if blink else 4 if sleeping else round(8+2*math.sin(min(seconds,.8)/.8*math.pi)) if seconds<.8 else 8
-    top=15-height//2
-    for left in [14,39]:draw.rounded_rectangle((left,top,left+10,top+height-1),radius=min(1,height//2),fill=color)
-    if mode=='urgent':
-        draw.line((14,9,24,7),fill=accent);draw.line((39,7,49,9),fill=accent)
-        draw.line((31,12,31,16),fill=accent);draw.point((31,19),fill=accent)
-    elif not sleeping:
-        draw.line((15,9,23,9),fill=accent);draw.line((40,8,48,8),fill=accent)
-    if not sleeping:
-        draw.line((2,13,2,11,4,11),fill=accent);draw.line((59,20,61,20,61,18),fill=accent)
+    if sleeping:
+        for left in [14,39]:draw.rounded_rectangle((left,13,left+10,16),radius=1,fill=color)
+    else:
+        draw_alert(image,state,seconds,color,accent,caption,text)
     footer='PAUSED'
     if not sleeping:
         footer=footer_text(state)

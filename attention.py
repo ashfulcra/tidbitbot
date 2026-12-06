@@ -68,6 +68,8 @@ def select_state(snapshot, now, max_age=180, rotation_slot=0):
         request_text=next((display_text(first.get(k)) for k in ('decision','question','summary') if isinstance(first.get(k),str) and first[k].strip()),'')
         project = re.sub('[^A-Z0-9 ]', '', agent_label)
         project = ' '.join(project.split())[:7] or 'AGENT'
-        return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project, 'agent_label':agent_label,'request_text':request_text, 'agent_index':index+1, 'agent_count':len(agents),**metadata}
+        age=max(0,now-timestamp(first.get('created_at') or now))
+        reminder_level=2 if age>=3600 else 1 if age>=600 else 0
+        return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project, 'agent_label':agent_label,'request_text':request_text, 'reminder_level':reminder_level, 'agent_index':index+1, 'agent_count':len(agents),**metadata}
     except (ValueError, TypeError, OverflowError):
         return unknown()

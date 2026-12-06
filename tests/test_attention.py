@@ -51,6 +51,14 @@ class NativeInboxStateTests(unittest.TestCase):
         self.assertEqual(select_state({'source':'checked','checked_at':1000,'items':[row]},1001)['mode'],'idle')
 
 class RotationTests(unittest.TestCase):
+    def test_waiting_age_adds_bounded_reminder_emphasis_without_inventing_urgency(self):
+        row={'request_id':'a','agent_name':'Alpha','state':'needs_you','created_at':100}
+        levels=[]
+        for now in [101,701,3701]:
+            s=select_state({'source':'checked','checked_at':now,'items':[row]},now)
+            self.assertEqual(s['mode'],'attention')
+            levels.append(s['reminder_level'])
+        self.assertEqual(levels,[0,1,2])
     def test_full_footer_abbreviates_singularity_and_carries_request_context(self):
         row={'request_id':'a','agent_name':'Singularity Duet Worker','state':'needs_you','decision':'Approve the Singularity network change'}
         state=select_state({'source':'checked','checked_at':1000,'items':[row]},1001)
