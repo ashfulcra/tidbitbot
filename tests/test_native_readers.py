@@ -146,6 +146,33 @@ class NativeReadersTests(unittest.TestCase):
         reader.set_pending(['main'])
         self.assertIn('Network',[c['title'] for c in reader()['conversations']])
 
+    def test_codex_automation_uses_scheduled_policy_but_interactive_chat_does_not(self):
+        with closing(sqlite3.connect(self.root/'state_5.sqlite')) as db:
+            db.execute("insert into threads values ('scheduled','Checks','','vscode','automation',0,99)");db.commit()
+        with closing(sqlite3.connect(self.root/'thread_history_1.sqlite')) as db:
+            db.execute('insert into thread_items values (?,?,?,?,?,?)',('scheduled',0,500,'userMessage',json.dumps({'id':'auto','content':[{'type':'text','text':'Automation: Check without an ID\nRun unattended.'}]}),0))
+            db.execute('insert into thread_items values (?,?,?,?,?,?)',('scheduled',1,1000,'agentMessage',json.dumps({'id':'report','phase':'final_answer','text':'The scheduled check completed.'}),1));db.commit()
+        cs={c['session_id']:c for c in native.read_codex(self.home)['conversations']}
+        self.assertTrue(cs['scheduled'].get('workflow'))
+        self.assertEqual([m['id'] for m in cs['scheduled']['messages']],['report'])
+        self.assertNotIn('workflow',cs['main'])
+
+    def test_codex_retries_use_native_automation_id_and_drop_schedule_instructions(self):
+        with closing(sqlite3.connect(self.root/'state_5.sqlite')) as db:
+            db.execute('alter table threads add column cwd text')
+            for sid in ('run1','run2'):db.execute("insert into threads values (?, 'Same title','','vscode','automation',0,99,'/project')",(sid,))
+            db.commit()
+        with closing(sqlite3.connect(self.root/'thread_history_1.sqlite')) as db:
+            for sid in ('run1','run2'):
+                prompt='Automation: Weekly check\nAutomation ID: weekly-check\nRun the unattended check.'
+                for n,kind,item in [(1,'userMessage',{'id':sid+'-auto','content':[{'type':'text','text':prompt}]}),(2,'agentMessage',{'id':sid+'-report','phase':'final_answer','text':'The scheduled check completed.'})]:
+                    db.execute('insert into thread_items values (?,?,?,?,?,?)',(sid,n,n*1000,kind,json.dumps(item),n))
+            db.commit()
+        cs=[c for c in native.read_codex(self.home)['conversations'] if c.get('workflow')]
+        from workflows import merge_workflows
+        self.assertEqual(len(merge_workflows(cs)),1)
+        self.assertTrue(all(len(c['messages'])==1 for c in cs))
+
     def test_prior_pending_claude_is_revisited_past_age_window(self):
         import time
         info=SimpleNamespace(session_id='old',custom_title='Old pending',summary='',last_modified=(time.time()-40*86400)*1000,tag=None,file_size=100)

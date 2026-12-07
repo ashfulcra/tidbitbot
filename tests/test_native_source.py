@@ -26,7 +26,7 @@ class NativeFeedTests(unittest.TestCase):
     def classify(self,c,prior=None):
         self.calls+=1
         if c['messages'][-1]['role']=='user':return {'state':'clear','summary':'Answered','message_id':None,'quote':None}
-        return {'state':'waiting','message_id':'a','quote':'measure the wall','summary':'Measure the wall'}
+        return {'state':'waiting','attention_kind':'human_action','message_id':'a','quote':'measure the wall','summary':'Measure the wall'}
     def feed(self,readers=None,classifier=None,budget=10):
         return NativeFeed(readers or {'codex':lambda:result(self.rows)},classifier or self.classify,self.path,self.cache,clock=lambda:self.now,budget=budget)
     def read(self):return json.loads(self.path.read_text())
@@ -73,7 +73,7 @@ class NativeFeedTests(unittest.TestCase):
         self.assertEqual(self.read()['coverage']['codex']['unclassified'],1)
 
     def test_invalid_model_quote_cannot_make_attention(self):
-        self.feed(classifier=lambda *a:{'state':'waiting','message_id':'a','quote':'Invented','summary':'fake'}).tick()
+        self.feed(classifier=lambda *a:{'state':'waiting','attention_kind':'human_action','message_id':'a','quote':'Invented','summary':'fake'}).tick()
         self.assertEqual(self.read()['items'],[])
         self.assertTrue(self.read()['partial'])
 
@@ -159,7 +159,7 @@ class NativeFeedTests(unittest.TestCase):
         a={**session('Please reconnect ExamplePortal.'),'source':'claude','session_id':'fail','workflow':hint}
         b={**session('ExamplePortal check succeeded.'),'source':'claude','session_id':'ok','workflow':hint,
            'messages':[{'id':'b','role':'assistant','text':'ExamplePortal check succeeded.','time':110}]}
-        old={'revision':a['revision'],'decision':{'state':'waiting','message_id':'a','quote':'Please reconnect ExamplePortal.','summary':'Reconnect ExamplePortal'},'first_seen':105}
+        old={'revision':a['revision'],'decision':{'state':'waiting','attention_kind':'human_action','message_id':'a','quote':'Please reconnect ExamplePortal.','summary':'Reconnect ExamplePortal'},'first_seen':105}
         from classifier import POLICY_HASH
         self.cache.write_text(json.dumps({'binding':None,'policy':POLICY_HASH,'sessions':{'claude:fail':old}}))
         observed=[]
@@ -177,7 +177,7 @@ class NativeFeedTests(unittest.TestCase):
         a={**session('Should Alice get Teaser access?'),'source':'claude','workflow':workflow_hint('<scheduled-task name="check" file="/job">auto</scheduled-task>','/project')}
         a['messages'].append({'id':'b','role':'assistant','text':'Should Bob get Diligence access?','time':110})
         def reconcile(c,prior):
-            return {'issues':[{'issue_key':name,'state':'waiting','message_id':mid,'quote':quote,'summary':summary} for name,mid,quote,summary in [('alice','a','Should Alice get Teaser access?','Decide Alice Teaser access'),('bob','b','Should Bob get Diligence access?','Decide Bob Diligence access')]],'resolved':[],'uncertain':False}
+            return {'issues':[{'issue_key':name,'state':'waiting','attention_kind':'human_action','message_id':mid,'quote':quote,'summary':summary} for name,mid,quote,summary in [('alice','a','Should Alice get Teaser access?','Decide Alice Teaser access'),('bob','b','Should Bob get Diligence access?','Decide Bob Diligence access')]],'resolved':[],'uncertain':False}
         f=self.feed(readers={'claude':lambda:result([a],'claude')});f.workflow_classifier=reconcile;f.tick()
         items=self.read()['items']
         self.assertEqual(len(items),2)
@@ -200,7 +200,7 @@ class NativeFeedTests(unittest.TestCase):
         a={**session('Should Alice get Teaser access?'),'source':'claude','workflow':workflow_hint('<scheduled-task name="check" file="/job">auto</scheduled-task>','/project')}
         events=self.root/'events.db';record_event(events,'claude',{'session_id':'one','hook_event_name':'PermissionRequest','tool_name':'Bash'},119)
         f=self.feed(readers={'claude':lambda:result([a],'claude')});f.events_path=events
-        f.workflow_classifier=lambda *args:{'issues':[{'issue_key':'alice','state':'waiting','message_id':'a','quote':a['messages'][0]['text'],'summary':'Decide Alice access'}],'resolved':[],'uncertain':False}
+        f.workflow_classifier=lambda *args:{'issues':[{'issue_key':'alice','state':'waiting','attention_kind':'human_action','message_id':'a','quote':a['messages'][0]['text'],'summary':'Decide Alice access'}],'resolved':[],'uncertain':False}
         f.tick();self.assertEqual(len(self.read()['items']),2)
 
 

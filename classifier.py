@@ -41,7 +41,7 @@ def classifier_payload(conversation, prior, model):
     return {'model':model,'max_tokens':512,'system':SYSTEM+SUMMARY_RULE,'messages':[{'role':'user','content':json.dumps({'conversation':conversation,'prior_classification':prior},ensure_ascii=False)}]}
 
 
-def validate_decision(value, conversation):
+def validate_decision(value, conversation, require_request=True):
     if not isinstance(value,dict) or value.get('state') not in ('waiting','clear','uncertain'):
         raise ValueError('Invalid classification')
     if not isinstance(value.get('summary'),str) or not 1<=len(value['summary'])<=200:
@@ -62,7 +62,7 @@ def validate_decision(value, conversation):
         original=matches[0]['text']
         if len(quote)<12 and normalized!=original.translate(table):
             raise ValueError('Evidence fragment too short')
-        if not re.search(r'\?|\b(need|needs|require|waiting|blocked|please|which|what|how|should|can|could|would|you|your|check|measure|identify|sign|press|approve|select|choose|confirm|enter|provide|tell|share|allow|pick|decide)\b',value['quote'],re.I):
+        if require_request and not re.search(r'\?|\b(need|needs|require|waiting|blocked|please|which|what|how|should|can|could|would|you|your|check|measure|identify|sign|press|approve|select|choose|confirm|enter|provide|tell|share|allow|pick|decide)\b',value['quote'],re.I):
             raise ValueError('Evidence does not express a request')
         index=conversation['messages'].index(matches[0])
         if any(m['role']=='user' for m in conversation['messages'][index+1:]):

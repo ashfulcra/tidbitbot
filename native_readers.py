@@ -6,6 +6,7 @@ Claude uses only the SDK's documented file-reading functions.
 import hashlib
 from contextlib import contextmanager
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime
@@ -59,26 +60,31 @@ def readonly_db(path):
 def read_codex(home, limit=256, cache=None, pending_ids=()):
     root = Path(home)/'.codex'
     with readonly_db(root/'state_5.sqlite') as db:
-        rows = db.execute("select id,coalesce(nullif(name,''),title),updated_at from threads where archived=0 and source='vscode' and coalesce(thread_source,'user') in ('user','agent_created_thread','agent_forked_thread','automation','onboarding_checklist') order by updated_at desc limit ?",(limit+1,)).fetchall()
+        # cwd is absent in some historical schema versions. Without it use a
+        # per-chat scope rather than correlating unrelated projects by title.
+        cwd='cwd' if 'cwd' in {r[1] for r in db.execute('pragma table_info(threads)')} else 'null'
+        fields="id,coalesce(nullif(name,''),title),updated_at,coalesce(thread_source,'user'),"+cwd
+        rows = db.execute("select "+fields+" from threads where archived=0 and source='vscode' and coalesce(thread_source,'user') in ('user','agent_created_thread','agent_forked_thread','automation','onboarding_checklist') order by updated_at desc limit ?",(limit+1,)).fetchall()
         discovered=rows[:limit]
         seen={r[0] for r in discovered}
         for sid in list(pending_ids)[:128]:
             if sid not in seen:
-                r=db.execute("select id,coalesce(nullif(name,''),title),updated_at from threads where id=? and archived=0 and source='vscode'",(sid,)).fetchone()
+                r=db.execute("select "+fields+" from threads where id=? and archived=0 and source='vscode'",(sid,)).fetchone()
                 if r:discovered.append(r)
     issues = ['experimental_history_schema','live_approvals_unverified','other_hosts_not_monitored']
     if len(rows)>limit:
         issues.append('session_limit')
     conversations = []
     with readonly_db(root/'thread_history_1.sqlite') as db:
-        for session_id,title,_ in discovered[:384]:
+        for session_id,title,_,thread_source,project in discovered[:384]:
             latest=db.execute('select updated_at_ordinal from thread_items where thread_id=? order by updated_at_ordinal desc limit 1',(session_id,)).fetchone()
-            fingerprint=(title,latest)
+            fingerprint=(title,latest,thread_source,project)
             if cache is not None and session_id in cache and cache[session_id][0]==fingerprint:
                 conversations.append(cache[session_id][1])
                 continue
             records = db.execute("select created_at_ms,item_type,case when length(item_json)<=256000 then item_json else null end from thread_items where thread_id=? and item_type in ('agentMessage','userMessage') order by rollout_ordinal desc limit 512",(session_id,)).fetchall()
             messages = []
+            automation_id=None
             oversized=False
             for created,kind,raw in reversed(records):
                 if raw is None:
@@ -94,8 +100,15 @@ def read_codex(home, limit=256, cache=None, pending_ids=()):
                 else:
                     text = '\n'.join(x.get('text','') for x in item.get('content',[]) if x.get('type')=='text')
                     role = 'user'
+                    if thread_source=='automation' and text.lstrip().startswith(('Automation:','<heartbeat>')):
+                        match=re.search(r'(?m)^Automation ID: ([A-Za-z0-9_-]{1,200})\s*$',text) or re.search(r'<automation_id>([A-Za-z0-9_-]{1,200})</automation_id>',text)
+                        if match:
+                            automation_id=match.group(1)
+                        continue
                 messages.append({'id':item['id'],'role':role,'text':text,'time':created/1000})
             c = conversation('codex',session_id,title,messages)
+            if thread_source=='automation':
+                c['workflow']={'name':'codex-automation:'+(automation_id or session_id),'project':project or 'codex-chat:'+session_id}
             if oversized:c['truncated']=True
             if c['messages']:
                 conversations.append(c)

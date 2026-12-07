@@ -24,7 +24,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_distinct_questions_survive_same_workflow(self):
         c=merge_workflows([self.record('one','Should Alice get Teaser access?',10),self.record('two','Should Bob get Diligence access?',20)])[0]
-        issues=[{'issue_key':'alice-teaser','state':'waiting','summary':'Decide Alice access','message_id':'one','quote':'Should Alice get Teaser access?'}, {'issue_key':'bob-diligence','state':'waiting','summary':'Decide Bob access','message_id':'two','quote':'Should Bob get Diligence access?'}]
+        issues=[{'issue_key':'alice-teaser','state':'waiting','attention_kind':'human_action','summary':'Decide Alice access','message_id':'one','quote':'Should Alice get Teaser access?'}, {'issue_key':'bob-diligence','state':'waiting','attention_kind':'human_action','summary':'Decide Bob access','message_id':'two','quote':'Should Bob get Diligence access?'}]
         self.assertEqual(len(validate_workflow({'issues':issues,'resolved':[],'uncertain':False},c)['issues']),2)
         with self.assertRaises(ValueError):validate_workflow({'issues':[issues[0],issues[0]],'resolved':[],'uncertain':False},c)
 
@@ -52,9 +52,35 @@ class WorkflowTests(unittest.TestCase):
     def test_unused_connector_diagnostic_is_not_a_request(self):
         text='Two unused connectors have expired sign-ins but neither is needed.'
         c=merge_workflows([self.record('a',text,10)])[0]
-        with self.assertRaises(ValueError):validate_workflow({'issues':[{'issue_key':'signin','state':'waiting','message_id':'a','quote':text,'summary':'Reconnect'}],'resolved':[],'uncertain':False},c)
+        with self.assertRaises(ValueError):validate_workflow({'issues':[{'issue_key':'signin','state':'waiting','attention_kind':'human_action','message_id':'a','quote':text,'summary':'Reconnect'}],'resolved':[],'uncertain':False},c)
 
     def test_seventeen_protected_messages_that_fit_do_not_wedge_reconciliation(self):
         rows=[self.record(str(i),'Please confirm the same access request.',i) for i in range(17)]
         c=merge_workflows(rows,{str(i) for i in range(17)})[0]
         self.assertFalse(c['truncated'])
+
+    def test_scheduled_report_about_another_agents_issue_is_not_an_alert(self):
+        text='Another agent needs Alice to approve access; she has already been alerted. This check completed.'
+        c=merge_workflows([self.record('a',text,10)])[0]
+        with self.assertRaises(ValueError):validate_workflow({'issues':[{'issue_key':'alice','state':'waiting','attention_kind':'reported_issue','message_id':'a','quote':text,'summary':'Approve access'}],'resolved':[],'uncertain':False},c)
+
+    def test_nonblocking_prior_report_is_excluded_without_claiming_resolution(self):
+        text='The held connection is still waiting for Alice, who has already been told. This scheduled check completed.'
+        c=merge_workflows([self.record('a',text,10)])[0]
+        c['prior_requests']=[{'message_id':'a','quote':text,'summary':'Approve access'}]
+        result=validate_workflow({'issues':[],'resolved':[],'excluded':[{'message_id':'a','quote':text,'reason':'reported_issue'}],'uncertain':False},c)
+        self.assertEqual(result['issues'],[])
+        self.assertEqual(result['resolved'],[])
+        self.assertEqual(result['excluded'][0]['reason'],'reported_issue')
+
+    def test_own_task_blocker_remains_visible(self):
+        text='This scheduled check cannot continue until you sign in again.'
+        c=merge_workflows([self.record('a',text,10)])[0]
+        result=validate_workflow({'issues':[{'issue_key':'signin','state':'waiting','attention_kind':'task_blocked','message_id':'a','quote':text,'summary':'Reconnect the scheduled check'}],'resolved':[],'uncertain':False},c)
+        self.assertEqual(result['issues'][0]['attention_kind'],'task_blocked')
+
+    def test_blocker_without_a_question_is_not_lost(self):
+        text='Unable to authenticate to ExamplePortal; the scheduled sync cannot continue.'
+        c=merge_workflows([self.record('a',text,10)])[0]
+        result=validate_workflow({'issues':[{'issue_key':'signin','state':'waiting','attention_kind':'task_blocked','message_id':'a','quote':text,'summary':'Restore scheduled sync authentication'}],'resolved':[],'uncertain':False},c)
+        self.assertEqual(result['issues'][0]['attention_kind'],'task_blocked')

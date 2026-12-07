@@ -211,6 +211,7 @@ class NativeFeed:
                             first_seen=prior.get('first_seen',self.clock()) if prior else self.clock()
                             protected=[mid for issue in d['issues'] for mid in [issue['message_id'],*issue.get('related_ids',[])]]
                             protected.extend(mid for r in d['resolved'] for mid in [r['message_id'],*r['supersedes']])
+                            protected.extend(e['message_id'] for e in d.get('excluded',[]))
                             cache[key]={'revision':c['revision'],'workflow_result':d,'workflow_policy':WORKFLOW_POLICY,
                                 'member_ids':c['member_ids'],'protected_ids':protected,'first_seen':first_seen,
                                 'target_ids':self._targets(c,set(protected)|{p['message_id'] for p in c['prior_requests']}),
