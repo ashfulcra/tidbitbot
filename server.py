@@ -184,7 +184,7 @@ def main():
         choices={'codex':CodexReader(home),'claude':ClaudeReader(home)}
         readers={p:choices[p] for p in source['providers']}
         classifier=Classifier(source['classifier'])
-        feed=NativeFeed(readers,classifier.classify,config['snapshot_path'],source['cache_path'],binding=source,events_path=source.get('events_path'))
+        feed=NativeFeed(readers,classifier.classify,config['snapshot_path'],source['cache_path'],binding=source,events_path=source.get('events_path'),workflow_classifier=classifier.classify_workflow,group_classifier=classifier.group_requests)
         worker=threading.Thread(target=feed.run,args=(stop,),daemon=True,name='native-attention-read')
         worker.start()
     elif config.get('source'):

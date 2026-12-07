@@ -106,6 +106,21 @@ class NativeReadersTests(unittest.TestCase):
         self.assertNotIn('secret output',json.dumps(a))
         self.assertEqual(a['revision'],b['revision'])
 
+    def test_scheduled_prompt_is_metadata_and_not_a_human_answer(self):
+        info=SimpleNamespace(session_id='s',custom_title='Check',summary='',cwd='/project',last_modified=10000)
+        msgs=[SimpleNamespace(type='user',uuid='auto',message={'content':'<scheduled-task name="check" file="/job">'+'instruction '*2000+'</scheduled-task>'}),SimpleNamespace(type='assistant',uuid='a',message={'content':'Please reconnect the ExamplePortal connector.'})]
+        c=native.claude_conversation(info,msgs)
+        self.assertTrue(c.get('workflow'))
+        self.assertFalse(c['truncated'])
+        self.assertEqual([m['id'] for m in c['messages']],['a'])
+
+    def test_native_message_time_does_not_use_file_modification_time(self):
+        p=self.home/'history.jsonl';p.write_text(json.dumps({'uuid':'a','timestamp':'2026-11-02T03:02:58.755Z','message':{'content':'data'}})+'\n')
+        first=native.message_times(p,{'a'})
+        p.touch()
+        self.assertEqual(native.message_times(p,{'a'}),first)
+        self.assertAlmostEqual(first['a'],1793588578.755)
+
     def test_closed_wal_database_does_not_create_native_sidecars(self):
         with closing(sqlite3.connect(self.root/'closed.sqlite')) as db:
             db.execute('pragma journal_mode=wal');db.execute('create table x (v int)');db.commit()

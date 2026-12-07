@@ -8,7 +8,9 @@ from contextlib import contextmanager
 import json
 import sqlite3
 import time
+from datetime import datetime
 from pathlib import Path
+from workflows import workflow_hint
 
 MAX_TEXT = 12000
 MAX_CONTEXT = 48000
@@ -111,8 +113,29 @@ class CodexReader:
         return read_codex(self.home,self.limit,self.cache,self.pending_ids)
 
 
-def claude_conversation(info, messages):
+def message_times(path, ids):
+    """Read only top-level native timestamps for SDK-selected message UUIDs."""
+    found={}
+    with Path(path).open('rb') as f:
+        if Path(path).stat().st_size>64*1024*1024:raise ValueError('Session size limit')
+        while True:
+            line=f.readline(1048577)
+            if not line:break
+            if len(line)>1048576:
+                while line and not line.endswith(b'\n'):line=f.readline(1048577)
+                continue
+            try:
+                record=json.loads(line);mid=record.get('uuid')
+                if mid not in ids:continue
+                timestamp=datetime.fromisoformat(record['timestamp'].replace('Z','+00:00'))
+                if timestamp.tzinfo is not None:found[mid]=timestamp.timestamp()
+            except (ValueError,TypeError,KeyError,AttributeError):continue
+    return found
+
+
+def claude_conversation(info, messages, times=None):
     extracted = []
+    workflow=None
     questions=set()
     for m in messages:
         if m.type not in ('user','assistant') or getattr(m,'parent_tool_use_id',None):
@@ -133,8 +156,14 @@ def claude_conversation(info, messages):
                     if isinstance(answer,list):answer='\n'.join(b.get('text','') for b in answer if b.get('type')=='text')
                     parts.append('Native question answer: '+str(answer)[:12000])
             text = '\n'.join(parts)
-        extracted.append({'id':m.uuid,'role':m.type,'text':text,'time':None})
-    return conversation('claude',info.session_id,info.custom_title or info.summary or 'Claude Code',extracted)
+        hint=workflow_hint(text,getattr(info,'cwd',None)) if m.type=='user' else None
+        if hint:
+            workflow=hint
+            continue
+        extracted.append({'id':m.uuid,'role':m.type,'text':text,'time':(times or {}).get(m.uuid)})
+    c=conversation('claude',info.session_id,info.custom_title or info.summary or 'Claude Code',extracted)
+    if workflow:c['workflow']=workflow
+    return c
 
 
 class ClaudeReader:
@@ -156,6 +185,7 @@ class ClaudeReader:
         if len(infos)>self.limit:
             issues.append('session_limit')
         conversations = []
+        paths={p.stem:p for p in (self.home/'.claude/projects').glob('*/*.jsonl')}
         selected=infos[:self.limit]
         seen={s.session_id for s in selected}
         for sid in self.pending_ids[:128]:
@@ -173,7 +203,10 @@ class ClaudeReader:
             if old and old[0]==fingerprint:
                 c = old[1]
             else:
-                c = claude_conversation(info,get_session_messages(info.session_id))
+                messages=get_session_messages(info.session_id)
+                path=paths.get(info.session_id)
+                times=message_times(path,{m.uuid for m in messages}) if path else {}
+                c = claude_conversation(info,messages,times)
                 self.cache[info.session_id] = (fingerprint,c)
             if c['messages']:
                 conversations.append(c)

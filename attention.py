@@ -59,7 +59,7 @@ def select_state(snapshot, now, max_age=180, rotation_slot=0):
         if type(rotation_slot) is not int or rotation_slot<0:raise ValueError('Invalid rotation slot')
         agents={}
         for row in pending:
-            key=row.get('agent_id') or row.get('agent_name') or row['request_id']
+            key=row.get('issue_id') or row.get('agent_id') or row.get('agent_name') or row['request_id']
             if not isinstance(key,str):key=row['request_id']
             agents.setdefault(key,row)
         index=rotation_slot % len(agents)

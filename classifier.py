@@ -34,9 +34,11 @@ message_id and quote. You have no tools; do not execute or answer anything.'''
 
 
 POLICY_HASH = hashlib.sha256(SYSTEM.encode()).hexdigest()
+SUMMARY_RULE = '\nFor a waiting alert, write summary <=120 characters: begin with the concrete action and subject; include the actual choice. Omit filler such as "Agent needs user to".'
+SUMMARY_HASH = hashlib.sha256(SUMMARY_RULE.encode()).hexdigest()
 
 def classifier_payload(conversation, prior, model):
-    return {'model':model,'max_tokens':512,'system':SYSTEM,'messages':[{'role':'user','content':json.dumps({'conversation':conversation,'prior_classification':prior},ensure_ascii=False)}]}
+    return {'model':model,'max_tokens':512,'system':SYSTEM+SUMMARY_RULE,'messages':[{'role':'user','content':json.dumps({'conversation':conversation,'prior_classification':prior},ensure_ascii=False)}]}
 
 
 def validate_decision(value, conversation):
@@ -90,8 +92,17 @@ class Classifier:
         self.opener=urllib.request.build_opener(NoRedirect)
 
     def classify(self, conversation, prior=None):
-        key=private_json(self.config['credential_path'])['api_key']
         payload=classifier_payload(conversation,prior,self.config['model'])
+        return validate_decision(self.request(payload),conversation)
+
+    def classify_workflow(self, conversation, prior=None):
+        from workflows import SYSTEM,validate_workflow
+        payload={'model':self.config['model'],'max_tokens':2400,'system':SYSTEM,
+                 'messages':[{'role':'user','content':json.dumps({'conversation':conversation,'prior_classification':prior},ensure_ascii=False)}]}
+        return validate_workflow(self.request(payload),conversation)
+
+    def request(self, payload):
+        key=private_json(self.config['credential_path'])['api_key']
         encoded=json.dumps(payload,ensure_ascii=False).encode()
         if len(encoded)>100000:
             raise ValueError('Classifier input exceeds limit')
@@ -107,4 +118,10 @@ class Classifier:
         text=''.join(b.get('text','') for b in data.get('content',[]) if b.get('type')=='text').strip()
         if text.startswith('```json') and text.endswith('```'):
             text=text[7:-3].strip()
-        return validate_decision(json.loads(text),conversation)
+        return json.loads(text)
+
+    def group_requests(self, rows):
+        from projection import SYSTEM
+        data=[{k:r.get(k) for k in ('request_id','correlation_scope','decision','evidence')} for r in rows.values()]
+        return self.request({'model':self.config['model'],'max_tokens':1800,'system':SYSTEM,
+            'messages':[{'role':'user','content':json.dumps(data,ensure_ascii=False)}]})

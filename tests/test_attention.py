@@ -51,6 +51,10 @@ class NativeInboxStateTests(unittest.TestCase):
         self.assertEqual(select_state({'source':'checked','checked_at':1000,'items':[row]},1001)['mode'],'idle')
 
 class RotationTests(unittest.TestCase):
+    def test_distinct_workflow_issues_each_get_a_turn(self):
+        rows=[{'request_id':k,'issue_id':k,'agent_id':'same-job','agent_name':'Checks','state':'needs_you','decision':k} for k in ('first','second')]
+        snapshot={'source':'checked','checked_at':1000,'items':rows}
+        self.assertEqual([select_state(snapshot,1001,rotation_slot=i)['request_text'] for i in range(2)],['FIRST','SECOND'])
     def test_actual_source_severity_is_preserved_for_full_screen_alerts(self):
         for row,expected in [({'state':'needs_you'},'normal'),({'state':'conflict'},'warning'),({'state':'uncertain_action'},'warning'),({'state':'needs_you','urgency':'urgent'},'urgent')]:
             s=select_state({'source':'checked','checked_at':1000,'items':[{'request_id':'a',**row}]},1001)
