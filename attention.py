@@ -69,7 +69,7 @@ def select_state(snapshot, now, max_age=180, rotation_slot=0):
         project = re.sub('[^A-Z0-9 ]', '', agent_label)
         project = ' '.join(project.split())[:7] or 'AGENT'
         age=max(0,now-timestamp(first.get('created_at') or now))
-        reminder_level=2 if age>=3600 else 1 if age>=600 else 0
+        reminder_level=2 if age>3600 else 1 if age>=600 else 0
         severity='urgent' if first.get('urgency')=='urgent' else 'warning' if first['state'] in ('conflict','answer_conflict','uncertain_action') else 'normal'
         return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project, 'agent_label':agent_label,'request_text':request_text, 'reminder_level':reminder_level, 'alert_severity':severity, 'agent_index':index+1, 'agent_count':len(agents),**metadata}
     except (ValueError, TypeError, OverflowError):

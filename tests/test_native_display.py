@@ -20,7 +20,8 @@ class NativeDisplayTests(unittest.TestCase):
         self.assertTrue(state['partial'])
         from render import reading_seconds
         from takeovers import schedule
-        after_intro=schedule(state,reading_seconds(state))[0][1]+4
+        events=schedule(state,reading_seconds(state))
+        after_intro=(events[0][1] if events else 0)+4
         self.assertNotEqual(frame(state,after_intro).tobytes(),frame({**state,'partial':False},after_intro).tobytes())
 
     def test_native_binding_and_coverage_in_health(self):

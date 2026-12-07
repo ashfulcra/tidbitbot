@@ -198,7 +198,9 @@ class RotationDeliveryTests(unittest.TestCase):
                 url='http://127.0.0.1:'+str(s.server_port)+'/display/'+cfg['image_token']+'.webp'
                 blobs=[]
                 for i in range(7):
-                    now[0]=15*i
+                    # Leave margin for post-send delivery bookkeeping before
+                    # the immediate retry advances the shared fake clock.
+                    now[0]=16*i
                     with urllib.request.urlopen(url) as r:blob=r.read()
                     blobs.append(blob)
                     now[0]+=.1

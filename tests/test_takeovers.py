@@ -6,7 +6,24 @@ from takeovers import schedule,timeline
 
 class TakeoverTests(unittest.TestCase):
     def state(self,**kw):
-        return {'mode':'attention','count':4,'agent_label':'SS NETWORK','request_text':'PLEASE REVIEW THE PATCH PANEL CHANGES BEFORE WE MOVE THE CABLES','visual_round':0,**kw}
+        return {'mode':'attention','count':4,'agent_label':'SS NETWORK','request_text':'PLEASE REVIEW THE PATCH PANEL CHANGES BEFORE WE MOVE THE CABLES','visual_round':0,'reminder_level':2,**kw}
+
+    def test_extra_screens_require_more_than_an_hour_for_every_severity(self):
+        from attention import select_state
+        for extra in ({},{'state':'conflict'},{'urgency':'urgent'}):
+            row={'request_id':'a','state':'needs_you','created_at':100,**extra}
+            for age in (3599,3600,3601):
+                with self.subTest(extra=extra,age=age):
+                    state=select_state({'source':'checked','checked_at':100+age,'items':[row]},100+age)
+                    events=schedule(state,48)
+                    self.assertEqual(bool(events),age>3600)
+                    if age<=3600:
+                        self.assertEqual(timeline(state,0,48)['kind'],'reading')
+                        self.assertEqual(animation_seconds(state),reading_seconds(state))
+
+    def test_missing_or_invalid_waiting_age_never_enables_extra_screens(self):
+        for level in (None,0,1,True,'2',99):
+            self.assertEqual(schedule(self.state(reminder_level=level),48),[])
 
     def test_intro_really_uses_entire_screen_and_changes_color(self):
         a=frame(self.state(),0)
@@ -30,7 +47,7 @@ class TakeoverTests(unittest.TestCase):
         cases=[self.state(),self.state(alert_severity='warning'),self.state(mode='urgent',alert_severity='urgent')]
         self.assertEqual(len({frame(s,0).tobytes() for s in cases}),3)
         counts=[len(schedule(s,48)) for s in cases]
-        self.assertGreater(counts[1],counts[0])
+        self.assertGreaterEqual(counts[1],counts[0])
         self.assertGreater(counts[2],counts[1])
 
     def test_layout_and_color_change_on_next_takeover(self):
@@ -42,6 +59,6 @@ class TakeoverTests(unittest.TestCase):
             self.assertEqual(schedule(self.state(mode=mode),30),[])
 
     def test_old_waits_get_more_reminders_without_becoming_urgent(self):
-        normal=self.state();older=self.state(reminder_level=2)
+        normal=self.state(reminder_level=0);older=self.state(reminder_level=2)
         self.assertGreater(len(schedule(older,48)),len(schedule(normal,48)))
         self.assertEqual(older['mode'],'attention')

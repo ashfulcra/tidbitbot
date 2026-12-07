@@ -12,7 +12,7 @@ def severity(state):
 def schedule(state,reading_duration):
     if state.get('mode') not in ('attention','urgent'):return []
     level=state.get('reminder_level',0)
-    level=max(0,min(2,level)) if type(level) is int else 0
+    if type(level) is not int or level!=2:return []
     kind=severity(state)
     if kind=='urgent':intro,repeat,gap=3.6,2.6,8
     elif kind=='warning':intro,repeat,gap=3.2,2.2,12
