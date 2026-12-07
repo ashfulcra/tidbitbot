@@ -125,3 +125,8 @@ class Classifier:
         data=[{k:r.get(k) for k in ('request_id','correlation_scope','decision','evidence')} for r in rows.values()]
         return self.request({'model':self.config['model'],'max_tokens':1800,'system':SYSTEM,
             'messages':[{'role':'user','content':json.dumps(data,ensure_ascii=False)}]})
+
+    def reconcile_requests(self, check):
+        from cross_chat import SYSTEM
+        return self.request({'model':self.config['model'],'max_tokens':1800,'system':SYSTEM,
+            'messages':[{'role':'user','content':json.dumps(check,ensure_ascii=False)}]})

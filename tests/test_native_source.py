@@ -203,5 +203,30 @@ class NativeFeedTests(unittest.TestCase):
         f.workflow_classifier=lambda *args:{'issues':[{'issue_key':'alice','state':'waiting','attention_kind':'human_action','message_id':'a','quote':a['messages'][0]['text'],'summary':'Decide Alice access'}],'resolved':[],'uncertain':False}
         f.tick();self.assertEqual(len(self.read()['items']),2)
 
+    def test_cross_chat_completion_retires_old_request_and_survives_restart(self):
+        old=conversation('codex','one','Example App',[{'id':'a','role':'assistant','text':'Should Morgan use external beta review or join the internal team for Example App?','time':100}])
+        new=conversation('codex','two','Example App iOS',[{'id':'done','role':'assistant','text':'Example App external beta review submitted. Morgan gets the invite automatically; nothing for you to do.','time':110}])
+        self.rows=[old,new];calls=[]
+        def classify(c,prior):
+            return {'state':'clear','message_id':None,'quote':None,'summary':'Submitted'} if c['session_id']=='two' else {'state':'waiting','message_id':'a','quote':old['messages'][0]['text'],'summary':'Choose Morgan beta route'}
+        def reconcile(check):
+            calls.append(check)
+            return {'resolutions':[{'request_id':check['requests'][0]['request_id'],'evidence':{'source':'codex','session_id':'two','message_id':'done','quote':'Morgan gets the invite automatically; nothing for you to do.'},'reason':'The external route has already been submitted.'}]}
+        for _ in range(2):
+            f=self.feed(classifier=classify);f.request_reconciler=reconcile;f.tick()
+            self.assertEqual(self.read()['items'],[])
+        self.assertEqual(len(calls),1)
+        self.assertEqual(len(json.loads(self.cache.read_text())['resolved_requests']),1)
+
+        # A later correction in the completion chat invalidates the withdrawal.
+        correction=conversation('codex','two','Example App iOS',[{'id':'corrected','role':'assistant','time':115,'text':'Correction: Example App external beta review was not submitted for Morgan.'}])
+        self.rows=[old,correction]
+        def retract(check):
+            calls.append(check)
+            return {'resolutions':[]}
+        f=self.feed(classifier=classify);f.request_reconciler=retract;f.tick()
+        self.assertEqual(len(self.read()['items']),1)
+        self.assertEqual(len(calls),2)
+
 
 if __name__=='__main__':unittest.main()

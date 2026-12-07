@@ -9,11 +9,12 @@ from classifier import validate_decision, POLICY_HASH, SUMMARY_HASH
 from source import atomic_write
 from workflows import merge_workflows, validate_workflow, POLICY_HASH as WORKFLOW_POLICY
 from projection import candidates, fingerprint, validate_groups, apply_groups
+from cross_chat import build_check, validate_resolutions, request_fingerprint
 
 
 class NativeFeed:
     def __init__(self, readers, classifier, path, cache_path, clock=time.time, budget=48,
-                 binding=None, events_path=None, deadline=90, workflow_classifier=None, group_classifier=None):
+                 binding=None, events_path=None, deadline=90, workflow_classifier=None, group_classifier=None, request_reconciler=None):
         self.readers,self.classifier=readers,classifier
         self.path,self.cache_path=Path(path),Path(cache_path)
         if self.path.resolve()==self.cache_path.resolve():
@@ -22,10 +23,20 @@ class NativeFeed:
         self.events_path,self.deadline=events_path,deadline
         self.workflow_classifier=workflow_classifier
         self.group_classifier=group_classifier
+        self.request_reconciler=request_reconciler
+        self.resolved_requests={};self.reconciliation_check={}
+        self.observed_revisions={}
         self.projection={};self.hook_sessions=set()
+
+    def _is_resolved(self,row):
+        record=self.resolved_requests.get(row['request_id'],{})
+        if not row.get('_request_fingerprint') or record.get('fingerprint')!=row['_request_fingerprint']:return False
+        e=record.get('evidence',{});revision=self.observed_revisions.get((e.get('source'),e.get('session_id')))
+        return revision is not None and revision==e.get('revision')
 
     def _publish(self, cache, rows, coverage):
         statuses={p:{**s,'complete':s.get('complete',False) and not s.get('unclassified',0)} for p,s in coverage.items()}
+        rows={k:r for k,r in rows.items() if not self._is_resolved(r)}
         selected=candidates(rows)
         if selected and self.group_classifier:
             try:
@@ -47,7 +58,8 @@ class NativeFeed:
         partial=not statuses or any(not s['complete'] for s in statuses.values())
         snapshot={'source':'checked','checked_at':self.clock(),'items':list(saved_rows.values()),
                   'partial':partial,'coverage':statuses,'_native':{'binding':self.binding}}
-        atomic_write(self.cache_path,{'binding':self.binding,'policy':POLICY_HASH,'sessions':saved_cache,'projection':self.projection})
+        atomic_write(self.cache_path,{'binding':self.binding,'policy':POLICY_HASH,'sessions':saved_cache,'projection':self.projection,
+            'resolved_requests':self.resolved_requests,'reconciliation_check':self.reconciliation_check})
         atomic_write(self.path,snapshot)
 
     def _row(self,c,decision,checked,first_seen):
@@ -63,6 +75,7 @@ class NativeFeed:
         if c.get('workflow'):
             row['issue_id']=identity
             row['correlation_scope']=hashlib.sha256(json.dumps([c['source'],c['workflow']['project']]).encode()).hexdigest()
+        else:row['_request_fingerprint']=request_fingerprint(row,c)
         return row
 
     @staticmethod
@@ -87,9 +100,12 @@ class NativeFeed:
         old=read_json(self.cache_path)
         cache=old.get('sessions',{}) if isinstance(old,dict) and old.get('binding')==self.binding and old.get('policy')==POLICY_HASH else {}
         self.projection=old.get('projection',{}) if cache else {}
+        self.resolved_requests=old.get('resolved_requests',{}) if cache else {}
+        self.reconciliation_check=old.get('reconciliation_check',{}) if cache else {}
+        self.observed_revisions={}
         self.hook_sessions=set()
         coverage={p:{'checked':False,'complete':False,'issues':['checking'],'unclassified':0} for p in self.readers}
-        rows={};jobs=[];remaining=self.budget;events={}
+        rows={};jobs=[];remaining=self.budget;events={};conversations=[]
         # Invalidate the previous snapshot before potentially slow work.
         self._publish(cache,rows,coverage)
         if self.events_path:
@@ -99,6 +115,13 @@ class NativeFeed:
         for provider,reader in self.readers.items():
             try:
                 pending_ids=list(dict.fromkeys(sid for k,v in cache.items() if k.startswith(provider+':') and (self._requests(v) or v.get('workflow_result')) for sid in v.get('target_ids',v.get('member_ids',[k.split(':',1)[1]]))))
+                completion_ids=[r['evidence']['session_id'] for r in self.resolved_requests.values() if r.get('evidence',{}).get('source')==provider]
+                pending_ids=list(dict.fromkeys(completion_ids+pending_ids))
+                protected_messages={}
+                for r in self.resolved_requests.values():
+                    e=r.get('evidence',{})
+                    if e.get('source')==provider:protected_messages.setdefault(e['session_id'],[]).append(e['message_id'])
+                if hasattr(reader,'set_protected'):reader.set_protected(protected_messages)
                 if hasattr(reader,'set_pending'):reader.set_pending(pending_ids)
                 result=reader();checked=self.clock();cs=result['conversations']
                 if result['provider']!=provider or not isinstance(cs,list) or len(cs)>384:
@@ -106,6 +129,8 @@ class NativeFeed:
                 status={'checked':True,'checked_at':checked,'complete':bool(result['complete']),
                         'issues':list(result['issues']),'sessions':len(cs),'unclassified':0}
                 coverage[provider]=status
+                conversations.extend(cs)
+                self.observed_revisions.update({(c['source'],c['session_id']):c['revision'] for c in cs})
                 if len(pending_ids)>128:status['issues'].append('pending_session_limit')
                 protected={p['message_id'] for k,v in cache.items() if k.startswith(provider+':') for p in self._requests(v)}
                 protected.update(mid for k,v in cache.items() if k.startswith(provider+':') for mid in v.get('protected_ids',[]))
@@ -232,6 +257,21 @@ class NativeFeed:
                     if time.monotonic()<end:submit()
         finally:
             pool.shutdown(wait=False,cancel_futures=True)
+        unresolved={k:r for k,r in rows.items() if not self._is_resolved(r)}
+        if self.request_reconciler and time.monotonic()<end:
+            check=build_check(unresolved,conversations,self.resolved_requests)
+            revision=hashlib.sha256(json.dumps(check,sort_keys=True).encode()).hexdigest()
+            if check['requests'] and (self.reconciliation_check.get('revision')!=revision or self.reconciliation_check.get('retry_after',0) and self.reconciliation_check['retry_after']<=self.clock()):
+                try:
+                    resolved=validate_resolutions(self.request_reconciler(check),check)
+                    for request in check['requests']:self.resolved_requests.pop(request['request_id'],None)
+                    for r in resolved:
+                        if len(self.resolved_requests)>=128 and r['request_id'] not in self.resolved_requests:
+                            coverage['cross_chat']={'checked':False,'complete':False,'issues':['resolution_ledger_limit']};break
+                        self.resolved_requests[r['request_id']]={**r,'checked_at':self.clock()}
+                    self.reconciliation_check={'revision':revision,'checked_at':self.clock()}
+                except Exception:self.reconciliation_check={'revision':revision,'retry_after':self.clock()+300}
+        rows={k:r for k,r in rows.items() if not self._is_resolved(r)}
         selected=candidates(rows)
         if selected and self.group_classifier and time.monotonic()<end:
             revision=fingerprint(selected)

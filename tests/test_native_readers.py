@@ -10,6 +10,13 @@ import native_readers as native
 
 
 class NativeReadersTests(unittest.TestCase):
+    def test_verified_completion_is_kept_when_more_recent_messages_arrive(self):
+        messages=[{'id':'proof','role':'assistant','text':'The external review was submitted.','time':1}]
+        messages.extend({'id':str(i),'role':'assistant','text':'More progress '+str(i),'time':i+2} for i in range(45))
+        c=native.conversation('claude','s','Example App',messages,protected_ids={'proof'})
+        self.assertIn('proof',[m['id'] for m in c['messages']])
+        self.assertEqual(c['messages'][-1]['id'],'44')
+        self.assertLessEqual(len(c['messages']),32)
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name)

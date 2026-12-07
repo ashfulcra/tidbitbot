@@ -21,18 +21,24 @@ def is_heartbeat(text):
     return text.lstrip().startswith(('<heartbeat>', '<environment_context>', '<app-context>'))
 
 
-def conversation(source, session_id, title, messages):
+def conversation(source, session_id, title, messages, protected_ids=()):
     messages = [m for m in messages if m['text'].strip() and not (m['role'] == 'user' and is_heartbeat(m['text']))]
     selected = []
     budget = MAX_CONTEXT
-    truncated = False
-    for m in reversed(messages[-32:]):
+    protected={i for i,m in enumerate(messages) if m['id'] in protected_ids}
+    truncated = len(protected)>8
+    protected=set(sorted(protected)[-8:])
+    selected_indices=set(protected)
+    for i in range(len(messages)-1,-1,-1):
+        if len(selected_indices)>=32:break
+        selected_indices.add(i)
+    for m in reversed([messages[i] for i in sorted(selected_indices)]):
         if budget <= 0:
             truncated = True
             break
         text = m['text'][:min(MAX_TEXT,budget)]
         truncated |= len(text) < len(m['text'])
-        selected.append({**m,'text':text})
+        selected.append({**m,'text':text,'text_complete':len(text)==len(m['text'])})
         budget -= len(text)
     selected.reverse()
     identity=[{k:m[k] for k in ('id','role','text')} for m in selected]
@@ -57,7 +63,7 @@ def readonly_db(path):
         db.close()
 
 
-def read_codex(home, limit=256, cache=None, pending_ids=()):
+def read_codex(home, limit=256, cache=None, pending_ids=(), protected_messages=None):
     root = Path(home)/'.codex'
     with readonly_db(root/'state_5.sqlite') as db:
         # cwd is absent in some historical schema versions. Without it use a
@@ -78,7 +84,8 @@ def read_codex(home, limit=256, cache=None, pending_ids=()):
     with readonly_db(root/'thread_history_1.sqlite') as db:
         for session_id,title,_,thread_source,project in discovered[:384]:
             latest=db.execute('select updated_at_ordinal from thread_items where thread_id=? order by updated_at_ordinal desc limit 1',(session_id,)).fetchone()
-            fingerprint=(title,latest,thread_source,project)
+            protected_ids=(protected_messages or {}).get(session_id,[])
+            fingerprint=(title,latest,thread_source,project,tuple(sorted(protected_ids)))
             if cache is not None and session_id in cache and cache[session_id][0]==fingerprint:
                 conversations.append(cache[session_id][1])
                 continue
@@ -106,7 +113,8 @@ def read_codex(home, limit=256, cache=None, pending_ids=()):
                             automation_id=match.group(1)
                         continue
                 messages.append({'id':item['id'],'role':role,'text':text,'time':created/1000})
-            c = conversation('codex',session_id,title,messages)
+            c = conversation('codex',session_id,title,messages,protected_ids)
+            if set(protected_ids)-{m['id'] for m in messages}:issues.append('protected_message_outside_history_window')
             if thread_source=='automation':
                 c['workflow']={'name':'codex-automation:'+(automation_id or session_id),'project':project or 'codex-chat:'+session_id}
             if oversized:c['truncated']=True
@@ -121,9 +129,11 @@ def read_codex(home, limit=256, cache=None, pending_ids=()):
 class CodexReader:
     def __init__(self,home,limit=256):
         self.home,self.limit,self.cache,self.pending_ids=home,limit,{},[]
+        self.protected_messages={}
     def set_pending(self,ids):self.pending_ids=ids
+    def set_protected(self,mapping):self.protected_messages=mapping
     def __call__(self):
-        return read_codex(self.home,self.limit,self.cache,self.pending_ids)
+        return read_codex(self.home,self.limit,self.cache,self.pending_ids,self.protected_messages)
 
 
 def message_times(path, ids):
@@ -146,7 +156,7 @@ def message_times(path, ids):
     return found
 
 
-def claude_conversation(info, messages, times=None):
+def claude_conversation(info, messages, times=None, protected_ids=()):
     extracted = []
     workflow=None
     questions=set()
@@ -174,7 +184,7 @@ def claude_conversation(info, messages, times=None):
             workflow=hint
             continue
         extracted.append({'id':m.uuid,'role':m.type,'text':text,'time':(times or {}).get(m.uuid)})
-    c=conversation('claude',info.session_id,info.custom_title or info.summary or 'Claude Code',extracted)
+    c=conversation('claude',info.session_id,info.custom_title or info.summary or 'Claude Code',extracted,protected_ids)
     if workflow:c['workflow']=workflow
     return c
 
@@ -184,8 +194,10 @@ class ClaudeReader:
         self.home,self.limit,self.days = Path(home),limit,days
         self.cache = {}
         self.pending_ids=[]
+        self.protected_messages={}
 
     def set_pending(self,ids):self.pending_ids=ids
+    def set_protected(self,mapping):self.protected_messages=mapping
 
     def __call__(self):
         # The SDK follows its native home convention. Do not silently read a
@@ -211,7 +223,8 @@ class ClaudeReader:
             if info.file_size>64*1024*1024:
                 issues.append('session_size_limit')
                 continue
-            fingerprint = (info.last_modified,info.file_size,info.custom_title)
+            protected_ids=self.protected_messages.get(info.session_id,[])
+            fingerprint = (info.last_modified,info.file_size,info.custom_title,tuple(sorted(protected_ids)))
             old = self.cache.get(info.session_id)
             if old and old[0]==fingerprint:
                 c = old[1]
@@ -219,7 +232,7 @@ class ClaudeReader:
                 messages=get_session_messages(info.session_id)
                 path=paths.get(info.session_id)
                 times=message_times(path,{m.uuid for m in messages}) if path else {}
-                c = claude_conversation(info,messages,times)
+                c = claude_conversation(info,messages,times,protected_ids)
                 self.cache[info.session_id] = (fingerprint,c)
             if c['messages']:
                 conversations.append(c)
