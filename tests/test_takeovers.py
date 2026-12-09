@@ -25,33 +25,44 @@ class TakeoverTests(unittest.TestCase):
         for level in (None,0,1,True,'2',99):
             self.assertEqual(schedule(self.state(reminder_level=level),48),[])
 
-    def test_intro_really_uses_entire_screen_and_changes_color(self):
-        a=frame(self.state(),0)
-        b=frame(self.state(),.9)
+    def test_post_scroll_card_uses_entire_screen_and_changes_color(self):
+        s=self.state();finished=reading_seconds(s)
+        a=frame(s,finished)
+        b=frame(s,finished+.9)
         self.assertGreater(sum(p!=(0,0,0) for p in a.getdata()),1400)
         self.assertGreater(sum(x!=y for x,y in zip(a.getdata(),b.getdata())),900)
         self.assertIsNotNone(ImageChops.difference(a,b).crop((0,0,64,8)).getbbox())
         self.assertIsNotNone(ImageChops.difference(a,b).crop((0,25,64,32)).getbbox())
 
-    def test_takeovers_pause_content_time_instead_of_skipping_request(self):
-        s=self.state();duration=reading_seconds(s);events=schedule(s,duration)
-        self.assertEqual(timeline(s,0,duration)['kind'],'takeover')
-        intro_end=events[0][1]
-        self.assertEqual(timeline(s,intro_end,duration)['reading_time'],0)
-        for start,end,at in events[1:]:
-            self.assertAlmostEqual(timeline(s,start+.1,duration)['reading_time'],at)
-            self.assertAlmostEqual(timeline(s,end,duration)['reading_time'],at)
-        self.assertAlmostEqual(animation_seconds(s),duration+sum(b-a for a,b,_ in events))
+    def test_no_extra_screen_interrupts_reading_and_one_card_follows_the_scroll(self):
+        for s in [self.state(),self.state(alert_severity='warning'),self.state(mode='urgent')]:
+            duration=reading_seconds(s);events=schedule(s,duration)
+            self.assertEqual(len(events),1)
+            start,end,at=events[0]
+            self.assertEqual((start,at),(duration,duration))
+            for t in (0,duration/2,duration-.01):
+                self.assertEqual(timeline(s,t,duration)['kind'],'reading')
+                self.assertAlmostEqual(timeline(s,t,duration)['reading_time'],t)
+            self.assertEqual(timeline(s,duration,duration)['kind'],'takeover')
+            self.assertEqual(timeline(s,end,duration)['kind'],'reading')
+            self.assertEqual(timeline(s,end,duration)['reading_time'],0)
+            self.assertAlmostEqual(animation_seconds(s),end)
 
-    def test_severity_changes_palette_and_takeover_frequency(self):
+    def test_scroll_has_cleared_the_last_character_before_flash(self):
+        from render import footer_text,text_width
+        s=self.state();start=schedule(s,reading_seconds(s))[0][0]
+        last_pixel=text_width(footer_text(s))-int((start-.8)*24)
+        self.assertLess(last_pixel,0)
+
+    def test_severity_changes_palette_and_post_scroll_card_duration(self):
         cases=[self.state(),self.state(alert_severity='warning'),self.state(mode='urgent',alert_severity='urgent')]
-        self.assertEqual(len({frame(s,0).tobytes() for s in cases}),3)
-        counts=[len(schedule(s,48)) for s in cases]
-        self.assertGreaterEqual(counts[1],counts[0])
-        self.assertGreater(counts[2],counts[1])
+        self.assertEqual(len({frame(s,reading_seconds(s)).tobytes() for s in cases}),3)
+        durations=[schedule(s,48)[0][1]-48 for s in cases]
+        self.assertGreater(durations[1],durations[0])
+        self.assertGreater(durations[2],durations[1])
 
     def test_layout_and_color_change_on_next_takeover(self):
-        s=self.state();a=frame(s,0);b=frame({**s,'visual_round':1},0)
+        s=self.state();finished=reading_seconds(s);a=frame(s,finished);b=frame({**s,'visual_round':1},finished)
         self.assertGreater(sum(x!=y for x,y in zip(a.getdata(),b.getdata())),400)
 
     def test_unknown_idle_and_paused_never_get_takeovers(self):

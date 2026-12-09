@@ -1,5 +1,4 @@
-"""Full-display attention cards and a timeline that pauses the request scroll."""
-import math
+"""Full-display attention cards shown after the complete request scroll."""
 from PIL import Image, ImageDraw
 from effects import scene_index
 
@@ -14,16 +13,8 @@ def schedule(state,reading_duration):
     level=state.get('reminder_level',0)
     if type(level) is not int or level!=2:return []
     kind=severity(state)
-    if kind=='urgent':intro,repeat,gap=3.6,2.6,8
-    elif kind=='warning':intro,repeat,gap=3.2,2.2,12
-    else:intro,repeat,gap=2.8,1.8,(12 if level==2 else 18 if level==1 else 24)
-    events=[(0,intro,0)]
-    inserted=intro
-    for at in range(gap,math.ceil(reading_duration-3),gap):
-        start=at+inserted
-        events.append((start,start+repeat,at))
-        inserted+=repeat
-    return events
+    duration=3.6 if kind=='urgent' else 3.2 if kind=='warning' else 2.8
+    return [(reading_duration,reading_duration+duration,reading_duration)]
 
 
 def total_seconds(state,reading_duration):
