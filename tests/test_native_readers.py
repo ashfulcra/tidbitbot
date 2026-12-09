@@ -10,6 +10,17 @@ import native_readers as native
 
 
 class NativeReadersTests(unittest.TestCase):
+    def test_read_deadline_restarts_for_each_query_but_still_limits_fetching(self):
+        clock=[0.0]
+        with patch.object(native.time,'monotonic',side_effect=lambda:clock[0]):
+            with native.readonly_db(self.root/'state_5.sqlite') as db:
+                db.execute('select 1').fetchone()
+                clock[0]=6.0
+                sql='with recursive n(v) as (values(1) union all select v+1 from n where v<10000) select v from n'
+                self.assertEqual(len(db.execute(sql).fetchall()),10000)
+                cursor=db.execute(sql)
+                clock[0]=12.0
+                with self.assertRaises(sqlite3.OperationalError):cursor.fetchall()
     def test_verified_completion_is_kept_when_more_recent_messages_arrive(self):
         messages=[{'id':'proof','role':'assistant','text':'The external review was submitted.','time':1}]
         messages.extend({'id':str(i),'role':'assistant','text':'More progress '+str(i),'time':i+2} for i in range(45))

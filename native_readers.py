@@ -47,16 +47,23 @@ def conversation(source, session_id, title, messages, protected_ids=()):
             'messages':selected,'revision':revision,'truncated':truncated}
 
 
+class QueryBudgetConnection(sqlite3.Connection):
+    def execute(self,*args,**kwargs):
+        # Large discovery batches may take longer than one query's budget.
+        # Keep the deadline active through cursor fetching, reset at each SQL.
+        end=time.monotonic()+5
+        self.set_progress_handler(lambda:int(time.monotonic()>end),10000)
+        return super().execute(*args,**kwargs)
+
+
 @contextmanager
 def readonly_db(path):
     path = Path(path).resolve(strict=True)
     with path.open('rb') as f:header=f.read(20)
     if header[18:20]==b'\x02\x02' and not all(Path(str(path)+suffix).is_file() for suffix in ('-wal','-shm')):
         raise ValueError('WAL source sidecars unavailable; refuse to create them')
-    db = sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=2)
+    db = sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=2,factory=QueryBudgetConnection)
     db.execute('pragma query_only=on')
-    end = time.monotonic()+5
-    db.set_progress_handler(lambda: int(time.monotonic()>end),10000)
     try:
         yield db
     finally:
