@@ -99,16 +99,18 @@ class Classifier:
         from workflows import SYSTEM,validate_workflow
         payload={'model':self.config['model'],'max_tokens':2400,'system':SYSTEM,
                  'messages':[{'role':'user','content':json.dumps({'conversation':conversation,'prior_classification':prior},ensure_ascii=False)}]}
-        return validate_workflow(self.request(payload),conversation)
+        # Reconciling many prior runs can produce substantially more evidence
+        # than a single-session decision; keep it within the feed's 90s budget.
+        return validate_workflow(self.request(payload,timeout=45),conversation)
 
-    def request(self, payload):
+    def request(self, payload, timeout=20):
         key=private_json(self.config['credential_path'])['api_key']
         encoded=json.dumps(payload,ensure_ascii=False).encode()
         if len(encoded)>100000:
             raise ValueError('Classifier input exceeds limit')
         request=urllib.request.Request('https://api.anthropic.com/v1/messages',data=encoded,
             headers={'x-api-key':key,'anthropic-version':'2023-06-01','content-type':'application/json'},method='POST')
-        with self.opener.open(request,timeout=20) as response:
+        with self.opener.open(request,timeout=timeout) as response:
             raw=response.read(65537)
         if len(raw)>65536:
             raise ValueError('Classifier response exceeds limit')

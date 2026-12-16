@@ -79,6 +79,63 @@ class WorkflowTests(unittest.TestCase):
         result=validate_workflow({'issues':[{'issue_key':'signin','state':'waiting','attention_kind':'task_blocked','message_id':'a','quote':text,'summary':'Reconnect the scheduled check'}],'resolved':[],'uncertain':False},c)
         self.assertEqual(result['issues'][0]['attention_kind'],'task_blocked')
 
+    def test_remembered_hold_without_direct_escalation_is_not_a_human_action(self):
+        text='No new investor activity. I took no action and sent no new alert. Morgan still needs to say whether the held connection was a test.'
+        c=merge_workflows([self.record('a',text,10)])[0]
+        issue={'issue_key':'held-connection','state':'waiting','attention_kind':'human_action','message_id':'a','quote':'Morgan still needs to say whether the held connection was a test.','summary':'Decide held connection access'}
+        result=validate_workflow({'issues':[issue],'resolved':[],'uncertain':False},c)
+        self.assertEqual(result['issues'],[])
+        self.assertEqual(result['resolved'],[])
+        self.assertEqual(result['excluded'][0]['quote'],'sent no new alert')
+        c['prior_requests']=[issue]
+        excluded=validate_workflow({'issues':[],'resolved':[],'excluded':[{'message_id':'a','quote':'sent no new alert','reason':'reported_issue'}],'uncertain':False},c)
+        self.assertEqual(excluded['issues'],[])
+        self.assertEqual(excluded['resolved'],[])
+
+    def test_third_person_need_is_not_direct_escalation_even_without_no_alert_phrase(self):
+        text='The old held request still needs a decision from Morgan.'
+        c=merge_workflows([self.record('a',text,10)])[0]
+        with self.assertRaises(ValueError):validate_workflow({'issues':[{'issue_key':'held','state':'waiting','attention_kind':'human_action','message_id':'a','quote':text,'summary':'Decide held request'}],'resolved':[],'uncertain':False},c)
+
+    def test_direct_imperative_for_this_job_is_not_lost(self):
+        for text in ('Confirm the recipient email so I can finish this scheduled check.','Reconnect ExamplePortal to let this sync continue.'):
+            c=merge_workflows([self.record('a',text,10)])[0]
+            result=validate_workflow({'issues':[{'issue_key':'direct-action','state':'waiting','attention_kind':'human_action','message_id':'a','quote':text,'summary':'Finish the scheduled check'}],'resolved':[],'uncertain':False},c)
+            self.assertEqual(len(result['issues']),1)
+
+    def test_no_new_alert_report_cannot_be_promoted_by_quoting_a_question(self):
+        text='The old log asks: Should Alice get access? It was already reported; no new alert was sent.'
+        c=merge_workflows([self.record('a',text,10)])[0]
+        result=validate_workflow({'issues':[{'issue_key':'held','state':'waiting','attention_kind':'human_action','message_id':'a','quote':'Should Alice get access?','summary':'Decide access'}],'resolved':[],'uncertain':False},c)
+        self.assertEqual(result['issues'],[])
+        self.assertEqual(result['resolved'],[])
+        self.assertEqual(result['excluded'][0]['reason'],'reported_issue')
+
+    def test_old_no_alert_statement_does_not_hide_an_independent_current_request(self):
+        text='No new alerts were sent for the old investor hold. Please confirm the recipient email so I can finish this scheduled check.'
+        c=merge_workflows([self.record('a',text,10)])[0]
+        result=validate_workflow({'issues':[{'issue_key':'email','state':'waiting','attention_kind':'human_action','message_id':'a','quote':'Please confirm the recipient email so I can finish this scheduled check.','summary':'Confirm recipient email'}],'resolved':[],'uncertain':False},c)
+        self.assertEqual(len(result['issues']),1)
+        self.assertEqual(result['excluded'],[])
+
+    def test_collapsed_historical_reports_each_require_exclusion_proof(self):
+        from native_source import NativeFeed
+        quote='Morgan still needs to decide the old hold.'
+        a=self.record('a','No new alert was sent. '+quote,10)
+        b=self.record('b','The held decision is awaiting Morgan and was already reported.',20)
+        c=merge_workflows([a,b])[0]
+        value={'issues':[{'issue_key':'held','state':'waiting','attention_kind':'human_action','message_id':'a','quote':quote,'summary':'Decide old hold','related_ids':['b']}],'resolved':[],'uncertain':False}
+        c['prior_requests']=NativeFeed._requests({'workflow_result':value})
+        self.assertIsNone(c['prior_requests'][1]['quote'])
+        result=validate_workflow(value,c)
+        self.assertEqual({e['message_id'] for e in result['excluded']},{'a','b'})
+        self.assertEqual(result['resolved'],[])
+        # A collapsed related source that actually directly asks must survive
+        # as uncertainty, rather than borrowing another source's exclusion.
+        c['messages'][1]['text']='No new alert was sent for the old hold. Confirm the recipient email so I can finish this check.'
+        c['prior_requests'][1]['quote']=c['messages'][1]['text']
+        with self.assertRaises(ValueError):validate_workflow(value,c)
+
     def test_blocker_without_a_question_is_not_lost(self):
         text='Unable to authenticate to ExamplePortal; the scheduled sync cannot continue.'
         c=merge_workflows([self.record('a',text,10)])[0]

@@ -32,6 +32,13 @@ An exclusion changes alert eligibility ONLY; it does NOT resolve, approve, dismi
 or cancel the underlying work. Keep excluded evidence separate from resolved.
 Emit excluded records only as needed to account for prior_requests; do not catalog
 every routine report. A report about an already-notified hold is not a new request.
+For human_action, require an actual direct request to the human in this run, not
+a third-person statement that someone still needs to decide an old held item.
+A report explicitly saying no new alert was sent is NOT a new human escalation,
+even if it repeats an old question or says the human still needs to answer.
+Exclude that historical report as reported_issue; do not resolve the underlying
+decision. Do not relabel it task_blocked because a DIFFERENT check once failed
+on the remembered hold. Only a current execution blocker for THIS job qualifies.
 Collapse retries of the SAME action for the SAME service/account/target into one
 issue. Keep different people, accounts and decisions separate. Never group merely
 by similar wording. Each issue needs an exact assistant quote proving its current
@@ -62,6 +69,21 @@ separate sentences into a quote. Prefer a short clause, not a whole paragraph.
 If bounded context leaves facts unclear use uncertain:true.
 Preserve source identities. Do not invent a person's name from a connection label.'''
 POLICY_HASH = hashlib.sha256(SYSTEM.encode()).hexdigest()
+DIRECT_REQUEST = r'\?|\b(please|you|your)\b|(?:^|[.!?;:\n])[\s*#>\-]*(confirm|approve|choose|decide|sign in|reconnect|provide|review|enter|press|measure|identify|select|allow|pick|tell|share|check)\b'
+
+
+def report_only_evidence(message, quote):
+    text=message['text']
+    if not isinstance(quote,str) or quote not in text:return None
+    report=re.search(r'\b(?:sent|send)\s+no\s+(?:new\s+)?alerts?\b|\bno\s+(?:new\s+)?alerts?\s+(?:(?:was|were|has been|have been)\s+)?sent\b|\b(?:already|previously)\s+(?:been\s+)?(?:reported|notified|alerted)\b',text,re.I)
+    if not report:return None
+    # A no-alert statement about old work must not silence a separate current
+    # direct request in the same report. A quoted historical question is still
+    # a report when its immediate source context explicitly labels it as such.
+    prefix=text[:text.index(quote)]
+    historical=re.search(r'\b(old|earlier|previous|historical)\s+(log|report|request|question)[^.!?\n]{0,80}:\s*$',prefix,re.I)
+    if re.search(DIRECT_REQUEST,quote,re.I) and not historical:return None
+    return report.group(0)
 
 
 def workflow_hint(text, project):
@@ -122,7 +144,7 @@ def validate_workflow(value, conversation):
     if not isinstance(issues,list) or len(issues)>8 or not isinstance(resolved,list) or len(resolved)>16 or not isinstance(excluded,list) or len(excluded)>32:
         raise ValueError('Invalid workflow actions')
     messages={m['id']:m for m in conversation['messages']}
-    keys=set();covered=set();validated=[];retired=set()
+    keys=set();covered=set();validated=[];retired=set();checked_excluded=[]
     for issue in issues:
         key=issue.get('issue_key')
         if not isinstance(key,str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,99}',key) or key in keys:
@@ -132,17 +154,31 @@ def validate_workflow(value, conversation):
         if kind not in ('task_blocked','human_action'):raise ValueError('Scheduled issue requires an attention reason')
         # A user reply elsewhere in the same job may concern another issue; its
         # relevance is semantic. Exact waiting evidence is still independently checked.
-        d=validate_decision(issue,{**conversation,'messages':[m for m in conversation['messages'] if m['role']=='assistant']},require_request=kind!='task_blocked')
+        d=validate_decision(issue,{**conversation,'messages':[m for m in conversation['messages'] if m['role']=='assistant']},require_request=False)
         if d['state']!='waiting':raise ValueError('Invalid workflow wait')
-        guard=r'\b(blocked|cannot|can not|can.t|could not|unable|cannot proceed|cannot continue)\b' if kind=='task_blocked' else r'\?|\b(need|needs|require|requires|waiting for|waiting on|pending|please|must|should|confirm|approve|choose|decide)\b'
-        if not re.search(guard,d['quote'],re.I):
-            raise ValueError('Diagnostic does not establish a human request')
         related=issue.get('related_ids',[])
         if not isinstance(related,list) or len(related)>64 or any(i not in messages or messages[i]['role']!='assistant' for i in related):
             raise ValueError('Invalid workflow related evidence')
+        report=report_only_evidence(messages[d['message_id']],d['quote'])
+        if kind=='human_action' and report:
+            # An exact source statement of non-escalation outweighs a model's
+            # mistaken human-action label. Exclude only display eligibility;
+            # never fabricate a resolution of the underlying held decision.
+            prior_quotes={p['message_id']:p['quote'] for p in conversation.get('prior_requests',[])}
+            for mid in [d['message_id'],*related]:
+                quote=d['quote'] if mid==d['message_id'] else prior_quotes.get(mid)
+                if not isinstance(quote,str) or quote not in messages[mid]['text']:quote=messages[mid]['text']
+                proof=report_only_evidence(messages[mid],quote)
+                if not proof:raise ValueError('Related request is not a verified historical report')
+                checked_excluded.append({'message_id':mid,'quote':proof,'reason':'reported_issue'})
+                covered.add(mid)
+            continue
+        guard=r'\b(blocked|cannot|can not|can.t|could not|unable|cannot proceed|cannot continue)\b' if kind=='task_blocked' else DIRECT_REQUEST
+        if not re.search(guard,d['quote'],re.I):
+            raise ValueError('Diagnostic does not establish a human request')
         covered.update([d['message_id'],*related])
-        validated.append({**d,'issue_key':key,'related_ids':related,'attention_kind':kind})
-    checked_excluded=[]
+        related_quotes={mid:d['quote'] for mid in related if d['quote'] in messages[mid]['text']}
+        validated.append({**d,'issue_key':key,'related_ids':related,'related_quotes':related_quotes,'attention_kind':kind})
     for e in excluded:
         message=messages.get(e.get('message_id'));quote=e.get('quote')
         if not message or message['role']!='assistant' or not isinstance(quote,str) or not 4<=len(quote)<=500:
@@ -173,4 +209,6 @@ def validate_workflow(value, conversation):
     prior={p['message_id'] for p in conversation.get('prior_requests',[])}
     if not value['uncertain'] and not prior<=covered:
         raise ValueError('Prior request was silently dropped')
+    checked_excluded=list({e['message_id']:e for e in checked_excluded}.values())
+    if len(checked_excluded)>32:raise ValueError('Too many exclusion records')
     return {'issues':validated,'resolved':resolved,'excluded':checked_excluded,'uncertain':value['uncertain']}

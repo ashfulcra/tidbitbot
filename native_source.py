@@ -91,7 +91,9 @@ class NativeFeed:
     def _requests(entry):
         requests=list(entry.get('carry_requests',[]))
         if entry.get('workflow_result'):
-            requests.extend({'message_id':mid,'quote':d['quote'],'summary':d['summary']} for d in entry['workflow_result']['issues'] for mid in [d['message_id'],*d.get('related_ids',[])])
+            for d in entry['workflow_result']['issues']:
+                requests.append({'message_id':d['message_id'],'quote':d['quote'],'summary':d['summary']})
+                requests.extend({'message_id':mid,'quote':d.get('related_quotes',{}).get(mid),'summary':d['summary']} for mid in d.get('related_ids',[]))
         d=entry.get('decision',{})
         if d.get('state')=='waiting':requests.append(d)
         return list({r['message_id']:r for r in requests}.values())
