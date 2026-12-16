@@ -60,12 +60,23 @@ class NativeReadersTests(unittest.TestCase):
         self.assertEqual(len(result['conversations']),1)
         c = result['conversations'][0]
         self.assertEqual(c['title'],'Network')
-        self.assertEqual([(m['id'],m['role'],m['text']) for m in c['messages']], [('u1','user','Map the cable'),('a1','assistant','Which jack is empty?')])
+        self.assertEqual([(m['id'],m['role'],m['text']) for m in c['messages']], [('u1','user','Map the cable'),('c1','assistant','Working'),('a1','assistant','Which jack is empty?')])
         self.assertFalse(result['complete'])
         self.assertIn('live_approvals_unverified',result['issues'])
         # The production reader must never create a journal or mutate native data.
         with closing(sqlite3.connect(self.root / 'state_5.sqlite')) as db:
             self.assertEqual(db.execute('select count(*) from threads').fetchone()[0],3)
+
+    def test_progress_completion_changes_revision_without_exporting_reasoning(self):
+        before=native.read_codex(self.home)['conversations'][0]
+        with closing(sqlite3.connect(self.root/'thread_history_1.sqlite')) as db:
+            for n,text,phase in [(10,'The portal sign-in succeeded. The migration is running.','commentary'),(11,'private internal reasoning','reasoning'),(12,'::browser-complete{title="Signed in"}','commentary')]:
+                db.execute('insert into thread_items values (?,?,?,?,?,?)',('main',n,n*1000,'agentMessage',json.dumps({'id':str(n),'phase':phase,'text':text}),n))
+            db.commit()
+        after=native.read_codex(self.home)['conversations'][0]
+        self.assertNotEqual(before['revision'],after['revision'])
+        self.assertEqual(after['messages'][-1]['text'],'The portal sign-in succeeded. The migration is running.')
+        self.assertNotIn('private internal reasoning',json.dumps(after))
 
     def test_missing_or_changed_native_database_is_failure_not_empty_success(self):
         (self.root / 'thread_history_1.sqlite').unlink()

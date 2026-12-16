@@ -44,6 +44,43 @@ class NativeFeedTests(unittest.TestCase):
         self.assertEqual(self.read()['items'],[])
         self.assertEqual(self.calls,2)
 
+    def test_completion_progress_clears_without_a_final_answer_or_user_reply(self):
+        def classify(c,prior):
+            return {'state':'clear','message_id':None,'quote':None,'summary':'Sign-in completed; migration running'} if c['messages'][-1]['id']=='progress' else self.classify(c,prior)
+        f=self.feed(classifier=classify);f.tick()
+        self.assertEqual(len(self.read()['items']),1)
+        self.rows=[conversation('codex','one','Network',session()['messages']+[{'id':'progress','role':'assistant','text':'The required sign-in succeeded. The migration is now running.','time':115}])]
+        f.tick();self.assertEqual(self.read()['items'],[])
+
+    def test_same_chat_clear_records_completion_and_keeps_it_across_restart(self):
+        ask='Please sign in to ExamplePortal so the migration can run.'
+        self.rows=[session(ask)]
+        def classify(c,prior):
+            if len(c['messages'])>1:return {'state':'clear','message_id':None,'quote':None,'summary':'Sign-in succeeded'}
+            return {'state':'waiting','message_id':'a','quote':ask,'summary':'Sign in to ExamplePortal'}
+        f=self.feed(classifier=classify);f.tick()
+        request_id=self.read()['items'][0]['request_id']
+        done={'id':'done','role':'assistant','text':'ExamplePortal sign-in succeeded. The migration is running.','time':115}
+        self.rows=[conversation('codex','one','Network',session(ask)['messages']+[done])]
+        calls=[]
+        def reconcile(check):
+            calls.append(check)
+            return {'resolutions':[{'request_id':request_id,'evidence':{'source':'codex','session_id':'one','message_id':'done','quote':done['text']},'reason':'The required sign-in succeeded.'}]}
+        f.request_reconciler=reconcile;f.tick()
+        self.assertEqual(self.read()['items'],[])
+        self.assertEqual(json.loads(self.cache.read_text())['resolved_requests'][request_id]['state'],'resolved')
+        # A restart reuses the verified lifecycle without showing the retired ask.
+        f=self.feed(classifier=classify);f.request_reconciler=reconcile;f.tick()
+        self.assertEqual(self.read()['items'],[])
+        self.assertEqual(len(calls),1)
+
+        correction={'id':'retract','role':'assistant','text':'Correction: ExamplePortal sign-in was revoked. Please sign in again for the migration.','time':119}
+        self.rows.append(conversation('codex','two','ExamplePortal migration',[correction]))
+        def reopen(check):
+            return {'reopenings':[{'request_id':request_id,'evidence':{'source':'codex','session_id':'two','message_id':'retract','quote':correction['text']},'reason':'The completed sign-in was revoked.'}]}
+        f=self.feed(classifier=classify);f.request_reconciler=reopen;f.tick()
+        self.assertIn(request_id,[r['request_id'] for r in self.read()['items']])
+
     def test_changed_conversation_is_not_old_wait_if_classification_fails(self):
         f=self.feed();f.tick();self.rows=[session(reply='Done')]
         def fail(*a):raise TimeoutError()
@@ -218,12 +255,21 @@ class NativeFeedTests(unittest.TestCase):
         self.assertEqual(len(calls),1)
         self.assertEqual(len(json.loads(self.cache.read_text())['resolved_requests']),1)
 
+        # Unrelated later progress is not proof that a completed request reopened.
+        updated=conversation('codex','two','Example App iOS',new['messages']+[{'id':'progress','role':'assistant','time':112,'text':'I am now checking the unrelated background service.'}])
+        self.rows=[old,updated]
+        def uncertain(check):
+            self.assertEqual(self.read()['items'],[])
+            return {'resolutions':[]}
+        f=self.feed(classifier=classify);f.request_reconciler=uncertain;f.tick()
+        self.assertEqual(self.read()['items'],[])
+
         # A later correction in the completion chat invalidates the withdrawal.
         correction=conversation('codex','two','Example App iOS',[{'id':'corrected','role':'assistant','time':115,'text':'Correction: Example App external beta review was not submitted for Morgan.'}])
         self.rows=[old,correction]
         def retract(check):
             calls.append(check)
-            return {'resolutions':[]}
+            return {'resolutions':[],'reopenings':[{'request_id':check['requests'][0]['request_id'],'evidence':{'source':'codex','session_id':'two','message_id':'corrected','quote':correction['messages'][0]['text']},'reason':'The completion source explicitly retracts the submission.'}]}
         f=self.feed(classifier=classify);f.request_reconciler=retract;f.tick()
         self.assertEqual(len(self.read()['items']),1)
         self.assertEqual(len(calls),2)

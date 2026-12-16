@@ -9,7 +9,7 @@ from classifier import validate_decision, POLICY_HASH, SUMMARY_HASH
 from source import atomic_write
 from workflows import merge_workflows, validate_workflow, POLICY_HASH as WORKFLOW_POLICY
 from projection import candidates, fingerprint, validate_groups, apply_groups
-from cross_chat import build_check, validate_resolutions, request_fingerprint
+from cross_chat import build_check, validate_reconciliation, request_fingerprint
 
 
 class NativeFeed:
@@ -31,11 +31,18 @@ class NativeFeed:
     def _is_resolved(self,row):
         record=self.resolved_requests.get(row['request_id'],{})
         if not row.get('_request_fingerprint') or record.get('fingerprint')!=row['_request_fingerprint']:return False
-        e=record.get('evidence',{});revision=self.observed_revisions.get((e.get('source'),e.get('session_id')))
-        return revision is not None and revision==e.get('revision')
+        return record.get('state','resolved')=='resolved'
+
+    def _needs_completion_check(self,row):
+        if not self._is_resolved(row):return True
+        record=self.resolved_requests[row['request_id']];e=record.get('evidence',{})
+        revision=self.observed_revisions.get((e.get('source'),e.get('session_id')))
+        return row.get('_source_revision')!=record.get('request_revision') or revision!=e.get('revision')
 
     def _publish(self, cache, rows, coverage):
         statuses={p:{**s,'complete':s.get('complete',False) and not s.get('unclassified',0)} for p,s in coverage.items()}
+        if any(self._is_resolved(r) and self._needs_completion_check(r) for r in rows.values()):
+            statuses['completion_recheck']={'checked':False,'complete':False,'issues':['completion_update_unverified']}
         rows={k:r for k,r in rows.items() if not self._is_resolved(r)}
         selected=candidates(rows)
         if selected and self.group_classifier:
@@ -75,7 +82,9 @@ class NativeFeed:
         if c.get('workflow'):
             row['issue_id']=identity
             row['correlation_scope']=hashlib.sha256(json.dumps([c['source'],c['workflow']['project']]).encode()).hexdigest()
-        else:row['_request_fingerprint']=request_fingerprint(row,c)
+        else:
+            row['_request_fingerprint']=request_fingerprint(row,c)
+            row['_source_revision']=c['revision']
         return row
 
     @staticmethod
@@ -95,6 +104,12 @@ class NativeFeed:
     def _targets(c,ids):
         return list(dict.fromkeys(m['source_session_id'] for m in c['messages'] if m['id'] in ids))
 
+    def _retiring_row(self,c,decision,checked,first_seen):
+        if not decision or decision.get('state')!='waiting':return None
+        message=next((m for m in c['messages'] if m['id']==decision.get('message_id') and m['role']=='assistant'),None)
+        if not message or decision.get('quote','') not in message['text']:return None
+        return self._row(c,decision,checked,first_seen)
+
     def tick(self):
         from server import read_json
         old=read_json(self.cache_path)
@@ -105,7 +120,7 @@ class NativeFeed:
         self.observed_revisions={}
         self.hook_sessions=set()
         coverage={p:{'checked':False,'complete':False,'issues':['checking'],'unclassified':0} for p in self.readers}
-        rows={};jobs=[];remaining=self.budget;events={};conversations=[]
+        rows={};retiring={};jobs=[];remaining=self.budget;events={};conversations=[]
         # Invalidate the previous snapshot before potentially slow work.
         self._publish(cache,rows,coverage)
         if self.events_path:
@@ -118,6 +133,10 @@ class NativeFeed:
                 completion_ids=[r['evidence']['session_id'] for r in self.resolved_requests.values() if r.get('evidence',{}).get('source')==provider]
                 pending_ids=list(dict.fromkeys(completion_ids+pending_ids))
                 protected_messages={}
+                for key,entry in cache.items():
+                    d=entry.get('retired_request') or entry.get('decision',{})
+                    if key.startswith(provider+':') and d.get('state')=='waiting':
+                        protected_messages.setdefault(key.split(':',1)[1],[]).append(d['message_id'])
                 for r in self.resolved_requests.values():
                     e=r.get('evidence',{})
                     if e.get('source')==provider:protected_messages.setdefault(e['session_id'],[]).append(e['message_id'])
@@ -172,6 +191,9 @@ class NativeFeed:
                     if pending and not later_reply:
                         status['issues'].append('unverified_hook_expired');status['complete']=False
                     prior=cache.get(key);same=prior and prior.get('revision')==c['revision']
+                    if prior and not c.get('workflow'):
+                        retired=self._retiring_row(c,prior.get('retired_request'),checked,prior.get('first_seen',checked))
+                        if retired:retiring[key]=retired
                     if c.get('workflow'):
                         if same and prior.get('workflow_policy')==WORKFLOW_POLICY and prior.get('workflow_result') and (not prior['workflow_result']['uncertain'] or prior.get('retry_after',0)>self.clock()):
                             try:
@@ -248,7 +270,13 @@ class NativeFeed:
                             if time.monotonic()<end:submit()
                             continue
                         first_seen=prior.get('first_seen',self.clock()) if prior and prior.get('decision',{}).get('message_id')==d.get('message_id') else self.clock()
-                        cache[key]={'revision':c['revision'],'decision':d,'first_seen':first_seen,'summary_policy':SUMMARY_HASH}
+                        retired_request=prior.get('retired_request') if prior else None
+                        if d['state']=='clear' and prior and prior.get('decision',{}).get('state')=='waiting':
+                            retired_request=prior['decision']
+                            retired=self._retiring_row(c,retired_request,checked,prior.get('first_seen',checked))
+                            if retired:retiring[key]=retired
+                        cache[key]={'revision':c['revision'],'decision':d,'first_seen':first_seen,'summary_policy':SUMMARY_HASH,
+                            'retired_request':retired_request if d['state']=='clear' else None}
                         if d['state']!='uncertain':coverage[provider]['unclassified']-=1
                         if d['state']=='waiting':rows[key]=self._row(c,d,checked,first_seen)
                     except Exception:
@@ -257,20 +285,37 @@ class NativeFeed:
                     if time.monotonic()<end:submit()
         finally:
             pool.shutdown(wait=False,cancel_futures=True)
-        unresolved={k:r for k,r in rows.items() if not self._is_resolved(r)}
+        # Include completed requests so a related chat can explicitly retract a
+        # completion even when the original chat itself has not changed.
+        unresolved={**retiring,**rows}
         if self.request_reconciler and time.monotonic()<end:
-            check=build_check(unresolved,conversations,self.resolved_requests)
+            checked_requests=self.reconciliation_check.get('requests',{})
+            checked_revisions={k:v['revision'] for k,v in checked_requests.items()
+                if isinstance(v,dict) and (not v.get('retry_after') or v['retry_after']>self.clock())}
+            check=build_check(unresolved,conversations,self.resolved_requests,checked_revisions)
             revision=hashlib.sha256(json.dumps(check,sort_keys=True).encode()).hexdigest()
             if check['requests'] and (self.reconciliation_check.get('revision')!=revision or self.reconciliation_check.get('retry_after',0) and self.reconciliation_check['retry_after']<=self.clock()):
                 try:
-                    resolved=validate_resolutions(self.request_reconciler(check),check)
-                    for request in check['requests']:self.resolved_requests.pop(request['request_id'],None)
+                    resolved=validate_reconciliation(self.request_reconciler(check),check)
                     for r in resolved:
                         if len(self.resolved_requests)>=128 and r['request_id'] not in self.resolved_requests:
                             coverage['cross_chat']={'checked':False,'complete':False,'issues':['resolution_ledger_limit']};break
                         self.resolved_requests[r['request_id']]={**r,'checked_at':self.clock()}
-                    self.reconciliation_check={'revision':revision,'checked_at':self.clock()}
-                except Exception:self.reconciliation_check={'revision':revision,'retry_after':self.clock()+300}
+                    unverified=any(self._is_resolved(r) and self._needs_completion_check(r) for r in unresolved.values())
+                    checked_ids={r['request_id'] for r in check['requests']}
+                    checked_rows={k:r for k,r in unresolved.items() if r['request_id'] in checked_ids}
+                    after_check=build_check(checked_rows,conversations,self.resolved_requests)
+                    needs_retry={r['request_id'] for r in checked_rows.values() if self._is_resolved(r) and self._needs_completion_check(r)}
+                    checked_requests={**checked_requests,**{r['request_id']:{'revision':r['check_revision'],
+                        'retry_after':self.clock()+300 if r['request_id'] in needs_retry else 0} for r in after_check['requests']}}
+                    self.reconciliation_check={'revision':revision,'checked_at':self.clock(),
+                        'requests':dict(list(checked_requests.items())[-384:]),
+                        'retry_after':self.clock()+300 if unverified else 0}
+                except Exception:self.reconciliation_check={**self.reconciliation_check,'revision':revision,'retry_after':self.clock()+300}
+        for r in retiring.values():
+            record=self.resolved_requests.get(r['request_id'],{})
+            if record.get('fingerprint')==r.get('_request_fingerprint') and record.get('state')=='reopened':
+                rows['reopened:'+r['request_id']]=r
         rows={k:r for k,r in rows.items() if not self._is_resolved(r)}
         selected=candidates(rows)
         if selected and self.group_classifier and time.monotonic()<end:

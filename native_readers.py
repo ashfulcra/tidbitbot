@@ -107,9 +107,10 @@ def read_codex(home, limit=256, cache=None, pending_ids=(), protected_messages=N
                     continue
                 item = json.loads(raw)
                 if kind == 'agentMessage':
-                    if item.get('phase') not in ('final_answer',None) or not item.get('text'):
+                    if item.get('phase') not in ('final_answer','commentary',None) or not item.get('text'):
                         continue
                     text = item['text']
+                    if re.fullmatch(r'::browser-complete\{[^\n]*\}',text.strip()):continue
                     role = 'assistant'
                 else:
                     text = '\n'.join(x.get('text','') for x in item.get('content',[]) if x.get('type')=='text')
