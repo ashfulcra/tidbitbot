@@ -163,6 +163,23 @@ class SourceBindingTests(unittest.TestCase):
             finally:s.shutdown();s.server_close()
 
 class DisplaySettingsTests(unittest.TestCase):
+    def test_minimum_wait_config_filters_the_served_queue_without_removing_source_requests(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp);now=time.time()
+            snapshot={'source':'checked','checked_at':now,'items':[
+                {'request_id':'young','agent_name':'Young','state':'needs_you','created_at':now-60,'urgency':'urgent'},
+                {'request_id':'old','agent_name':'Old','state':'needs_you','created_at':now-1900}]}
+            (p/'s').write_text(json.dumps(snapshot))
+            config={'image_token':'b'*40,'snapshot_path':str(p/'s'),'preview_path':str(p/'p'),'port':0,'bind':'127.0.0.1','minimum_wait_seconds':1800}
+            s=make_server(config);threading.Thread(target=s.serve_forever,daemon=True).start()
+            try:
+                with urllib.request.urlopen('http://127.0.0.1:'+str(s.server_port)+'/health') as r:state=json.load(r)
+                self.assertEqual((state['agent_label'],state['count'],state['agent_count']),('OLD',1,1))
+                self.assertEqual(json.loads((p/'s').read_text()),snapshot)
+            finally:s.shutdown();s.server_close()
+            for value in (-1,True,'1800'):
+                with self.assertRaises(ValueError):make_server({**config,'minimum_wait_seconds':value})
+
     def test_configured_brightness_and_dwell_are_delivered_to_the_device(self):
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp);config={'image_token':'b'*40,'snapshot_path':str(p/'s'),'preview_path':str(p/'p'),'port':0,'bind':'127.0.0.1','brightness':12,'dwell_seconds':30}

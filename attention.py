@@ -17,8 +17,9 @@ def timestamp(value):
     return value
 
 
-def select_state(snapshot, now, max_age=180, rotation_slot=0):
+def select_state(snapshot, now, max_age=180, rotation_slot=0, minimum_wait_seconds=0):
     try:
+        if type(minimum_wait_seconds) is not int or minimum_wait_seconds<0:return unknown()
         if not isinstance(snapshot, dict) or snapshot.get('source') != 'checked' or snapshot.get('last_known'):
             return unknown()
         checked = timestamp(snapshot.get('checked_at'))
@@ -50,6 +51,11 @@ def select_state(snapshot, now, max_age=180, rotation_slot=0):
                 continue
             if state not in {'needs_you','conflict','answer_conflict','uncertain_action'}:
                 continue
+            if minimum_wait_seconds:
+                if row.get('created_at') is None:
+                    partial=True;metadata['partial']=True
+                    continue
+                if now-timestamp(row['created_at'])<=minimum_wait_seconds:continue
             requests[identity] = row
         all_pending = list(requests.values())
         pending = [r for r in all_pending if timestamp(r.get('snoozed_until', 0)) <= now]

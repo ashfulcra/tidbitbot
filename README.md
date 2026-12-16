@@ -87,6 +87,8 @@ Replace the example dates with the actual source check and creation times. `chec
 
 Human-needed states are `needs_you`, `conflict`, `answer_conflict` and `uncertain_action`. Resolved states and answers awaiting agent pickup do not alert. Explicit demos are excluded. Optional item fields are `project`, `urgency: "urgent"` and `snoozed_until` (Unix seconds or timezone-qualified ISO time). The renderer rejects stale checks after 180 seconds, conflicting duplicate IDs and unknown states. Last-known data is never treated as a fresh check.
 
+Set `"minimum_wait_seconds": 1800` in the private display config to show only requests waiting **more than 30 minutes**. The default is `0` (no age filter). The filter applies to every severity, displayed counts and rotation; newer requests remain in the source inbox and become eligible as time passes. A request without a verifiable creation time remains unknown when filtering is enabled. This setting does not change the separate one-hour threshold for extra post-scroll screens.
+
 ## Fulcra configuration
 
 Add a `source` object using [examples/fulcra-source.json](examples/fulcra-source.json). Supply your own owner UUID, owned deployment UUID, exact Fulcra deployment origin, inbox annotation ID and absolute CLI path. Do not add an access token to the config. The existing CLI supplies it in memory.

@@ -82,6 +82,8 @@ def make_server(config,clock=time.monotonic):
     validate_paths(config)
     brightness=config.get('brightness',30);dwell=config.get('dwell_seconds',15)
     if type(brightness) is not int or not 0<=brightness<=100 or type(dwell) is not int or not 1<=dwell<=300:raise ValueError('Invalid display settings')
+    minimum_wait=config.get('minimum_wait_seconds',0)
+    if type(minimum_wait) is not int or minimum_wait<0:raise ValueError('Invalid minimum waiting age')
     colors=config.get('colors',{})
     if not isinstance(colors,dict) or any(k not in COLOR_KEYS or not isinstance(v,str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',v) for k,v in colors.items()):raise ValueError('Invalid display colors')
     rotation={'slot':0,'last_delivery':None,'dwell':dwell,'content':None};delivery_lock=threading.Lock()
@@ -99,7 +101,7 @@ def make_server(config,clock=time.monotonic):
             expected={k:config['source'][k] for k in ('owner_id','project_id','origin','annotation_id')}
             feed=snapshot.get('_feed') if isinstance(snapshot,dict) else None
             if not isinstance(feed,dict) or feed.get('binding')!=expected:snapshot=None
-        current=select_state(snapshot,time.time(),rotation_slot=slot)
+        current=select_state(snapshot,time.time(),rotation_slot=slot,minimum_wait_seconds=minimum_wait)
         if current['mode'] in ('attention','urgent'):current['visual_round']=(slot//current['agent_count'])%6
         preview=read_json(config['preview_path'])
         if isinstance(preview,dict) and isinstance(preview.get('mode'),str) and preview.get('mode') in PREVIEW_MODES:

@@ -6,6 +6,22 @@ class AttentionTests(unittest.TestCase):
         return {'source':'checked','checked_at':1000,'items':rows or [],**extra}
     def test_verified_empty_is_idle(self):
         self.assertEqual(select_state(self.state(),1005)['mode'],'idle')
+    def test_minimum_wait_filters_counts_rotation_and_includes_only_strictly_older_requests(self):
+        rows=[{'request_id':'young','agent_name':'Young','state':'needs_you','created_at':2000,'urgency':'urgent'},
+              {'request_id':'boundary','agent_name':'Boundary','state':'needs_you','created_at':1000},
+              {'request_id':'old','agent_name':'Old','state':'needs_you','created_at':999}]
+        snapshot={'source':'checked','checked_at':2800,'items':rows}
+        s=select_state(snapshot,2800,minimum_wait_seconds=1800,rotation_slot=8)
+        self.assertEqual((s['agent_label'],s['count'],s['agent_count']),('OLD',1,1))
+        # Time alone makes the boundary request eligible; no new inbox event needed.
+        s=select_state(snapshot,2801,minimum_wait_seconds=1800,rotation_slot=1)
+        self.assertEqual((s['agent_label'],s['count']),('BOUNDARY',2))
+    def test_newer_requests_stay_quiet_and_missing_age_is_unknown(self):
+        row={'request_id':'new','state':'needs_you','created_at':900}
+        s=select_state(self.state([row]),1005,minimum_wait_seconds=1800)
+        self.assertEqual((s['mode'],s['count']),('idle',0))
+        row.pop('created_at')
+        self.assertEqual(select_state(self.state([row]),1005,minimum_wait_seconds=1800)['mode'],'unknown')
     def test_failure_or_stale_is_unknown_not_idle(self):
         for s in [self.state(source='unavailable'),self.state(checked_at=100),{},self.state(last_known=True),self.state(checked_at=2000)]:
             self.assertEqual(select_state(s,1005)['mode'],'unknown')
