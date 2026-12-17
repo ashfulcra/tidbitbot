@@ -3,6 +3,17 @@ from pathlib import Path
 from server import make_server,write_preview
 
 class ServerTests(unittest.TestCase):
+    def test_partial_scan_recovery_invalidates_cached_offline_image(self):
+        snapshot={'source':'checked','checked_at':time.time(),'partial':True,'coverage':{'codex':{'checked':False}},'items':[]}
+        self.snapshot.write_text(json.dumps(snapshot))
+        offline=self.get('/display/'+self.token+'.webp')[2]
+        snapshot['coverage']['codex']['checked']=True;self.snapshot.write_text(json.dumps(snapshot))
+        partial=self.get('/display/'+self.token+'.webp')[2]
+        self.assertNotEqual(offline,partial)
+        snapshot['coverage']['codex']={'checked':False,'issues':['checking']};self.snapshot.write_text(json.dumps(snapshot))
+        checking=self.get('/display/'+self.token+'.webp')[2]
+        self.assertNotEqual(checking,offline);self.assertNotEqual(checking,partial)
+        state=json.loads(self.get('/health')[2]);self.assertEqual(state['mode'],'unknown');self.assertTrue(state['partial'])
     def test_platform_only_change_invalidates_the_image_cache(self):
         row={'request_id':'a','agent_name':'Same Agent','state':'needs_you','source_kind':'codex','decision':'Approve the change'}
         snapshot={'source':'checked','checked_at':time.time(),'items':[row]};self.snapshot.write_text(json.dumps(snapshot))

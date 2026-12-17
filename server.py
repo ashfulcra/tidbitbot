@@ -14,7 +14,7 @@ from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from attention import select_state
-from render import COLOR_KEYS, render_animation, animation_seconds
+from render import COLOR_KEYS, render_animation, animation_seconds, unknown_status
 
 PREVIEW_MODES={'idle','attention','urgent','snoozed','unknown'}
 
@@ -137,7 +137,7 @@ def make_server(config,clock=time.monotonic):
                 advance=last is not None and clock()-last>=last_dwell
                 selected_slot=slot+1 if advance else slot
                 current,preview=state(selected_slot)
-                key=(current['mode'],current['count'],current['project'],current.get('agent_label'),current.get('source_label'),current.get('request_text'),current.get('agent_index'),current.get('agent_count'),current.get('partial',False),current.get('visual_round'),current.get('reminder_level'),current.get('alert_severity'),preview)
+                key=(current['mode'],current['count'],current['project'],current.get('agent_label'),current.get('source_label'),current.get('request_text'),current.get('agent_index'),current.get('agent_count'),current.get('partial',False),unknown_status(current),current.get('visual_round'),current.get('reminder_level'),current.get('alert_severity'),preview)
                 content=(current['project'],current.get('agent_label'),current.get('source_label'),current.get('request_text'),current.get('alert_severity'),current.get('reminder_level'))
                 display_dwell=max(dwell,math.ceil(animation_seconds(current)))
                 with lock:

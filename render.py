@@ -44,6 +44,21 @@ def animation_seconds(state):
     return total_seconds(state,reading_seconds(state))
 
 
+def has_checked_native_source(state):
+    coverage=state.get('coverage')
+    return bool(state.get('partial') and isinstance(coverage,dict) and any(
+        isinstance(coverage.get(p),dict) and coverage[p].get('checked') is True for p in ('codex','claude')))
+
+
+def unknown_status(state):
+    if state.get('mode')!='unknown':return ''
+    if has_checked_native_source(state):return 'partial'
+    coverage=state.get('coverage',{})
+    if isinstance(coverage,dict) and any(isinstance(coverage.get(p),dict) and
+        'checking' in coverage[p].get('issues',[]) for p in ('codex','claude')):return 'checking'
+    return 'offline'
+
+
 def label(image, value, y, color, offset_x=None):
     rows = [FONT.get(c, FONT[' ']) for c in value]
     width = sum(len(r[0])+1 for r in rows)-1
@@ -94,11 +109,10 @@ def frame(state, seconds, colors=None):
             draw.point((31,6),fill=accent);draw.point((32,5),fill=caption)
         return image
     if mode=='unknown':
-        coverage=state.get('coverage',{})
-        checked_partial=state.get('partial') and isinstance(coverage,dict) and any(coverage.get(p,{}).get('checked') for p in ('codex','claude'))
-        label(image,'PARTIAL' if checked_partial else 'INBOX',1,color)
+        status=unknown_status(state)
+        label(image,{'partial':'PARTIAL','checking':'CHECKING'}.get(status,'INBOX'),1,color)
         for left in [14,39]:draw.rounded_rectangle((left,13,left+10,16),radius=1,fill=color)
-        label(image,'NO ALERT' if checked_partial else 'OFFLINE',25,color)
+        label(image,{'partial':'NO ALERT','checking':'INBOX'}.get(status,'OFFLINE'),25,color)
         return image
     sleeping=mode=='snoozed'
     if not sleeping:
