@@ -18,11 +18,8 @@ class NativeDisplayTests(unittest.TestCase):
         state=select_state(s,101)
         self.assertEqual(state['mode'],'attention')
         self.assertTrue(state['partial'])
-        from render import reading_seconds
-        from takeovers import schedule
-        events=schedule(state,reading_seconds(state))
-        after_intro=(events[0][1] if events else 0)+4
-        self.assertNotEqual(frame(state,after_intro).tobytes(),frame({**state,'partial':False},after_intro).tobytes())
+        self.assertTrue(any(frame(state,t).crop((0,0,64,8)).tobytes()!=
+            frame({**state,'partial':False},t).crop((0,0,64,8)).tobytes() for t in (0,3,6)))
 
     def test_native_binding_and_coverage_in_health(self):
         with tempfile.TemporaryDirectory() as temp:

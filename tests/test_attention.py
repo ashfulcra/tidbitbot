@@ -28,6 +28,11 @@ class AttentionTests(unittest.TestCase):
     def test_completed_and_demo_requests_do_not_interrupt(self):
         rows=[{'request_id':'a','state':'completed'},{'request_id':'b','state':'needs_you','demo':True}]
         self.assertEqual(select_state(self.state(rows),1005)['mode'],'idle')
+    def test_platform_label_comes_from_native_provenance_not_agent_name(self):
+        for kind,label in [('codex','CODEX'),('codex_hook','CODEX'),('claude','CLAUDE'),('claude_hook','CLAUDE'),('other','SOURCE ?')]:
+            row={'request_id':'a','state':'needs_you','agent_name':'Claude Codex Helper','source_kind':kind}
+            s=select_state(self.state([row]),1005)
+            self.assertEqual(s['source_label'],label)
     def test_deduplicates_real_needs_and_selects_urgent_first(self):
         normal={'request_id':'a','state':'needs_you','project':'Example Project','created_at':10}
         urgent={'request_id':'b','state':'needs_you','project':'Backup','created_at':20,'urgency':'urgent'}

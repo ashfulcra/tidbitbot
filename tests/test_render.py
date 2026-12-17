@@ -36,6 +36,15 @@ class PreviewTests(unittest.TestCase):
             self.assertIsNotNone(ImageChops.difference(normal,preview).getbbox())
 
 class PaletteTests(unittest.TestCase):
+    def test_source_is_visible_in_header_and_scroll_without_hiding_count_or_partial(self):
+        from render import frame,label,footer_text
+        from PIL import Image
+        for source in ('CODEX','CLAUDE'):
+            state={'mode':'attention','count':2,'source_label':source,'agent_label':'SS NETWORK','request_text':'APPROVE THE CHANGE','partial':True}
+            self.assertIn(source+' SS NETWORK',footer_text(state))
+            for seconds,expected in ((0,source),(4,'2 WAITING'),(7,'PARTIAL')):
+                canvas=Image.new('RGB',(64,32),'black');label(canvas,expected,1,(221,251,255))
+                self.assertEqual(frame(state,seconds).crop((0,0,64,8)).tobytes(),canvas.crop((0,0,64,8)).tobytes())
     def test_request_footer_moves_but_stays_in_bottom_row(self):
         from render import frame
         state={'mode':'attention','count':1,'project':'SS','agent_label':'SS NETWORK','request_text':'CHECK PATCH PANEL JACKS 16 TO 23'}
@@ -46,7 +55,7 @@ class PaletteTests(unittest.TestCase):
 
     def test_long_footer_has_enough_animation_time_to_read_entire_request(self):
         from render import footer_text,text_width
-        state={'mode':'attention','count':1,'agent_label':'SS NETWORK','request_text':'PLEASE CHECK WHICH PATCH PANEL JACKS ARE OCCUPIED BEFORE WE MOVE THE CABLES'}
+        state={'mode':'attention','count':1,'source_label':'CODEX','agent_label':'SS NETWORK','request_text':'PLEASE CHECK WHICH PATCH PANEL JACKS ARE OCCUPIED BEFORE WE MOVE THE CABLES'}
         image=Image.open(io.BytesIO(render_animation(state)))
         duration=0
         for i in range(image.n_frames):image.seek(i);image.load();duration+=image.info.get('duration',100)

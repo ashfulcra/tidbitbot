@@ -3,6 +3,14 @@ from pathlib import Path
 from server import make_server,write_preview
 
 class ServerTests(unittest.TestCase):
+    def test_platform_only_change_invalidates_the_image_cache(self):
+        row={'request_id':'a','agent_name':'Same Agent','state':'needs_you','source_kind':'codex','decision':'Approve the change'}
+        snapshot={'source':'checked','checked_at':time.time(),'items':[row]};self.snapshot.write_text(json.dumps(snapshot))
+        first=self.get('/display/'+self.token+'.webp')[2]
+        row['source_kind']='claude';self.snapshot.write_text(json.dumps(snapshot))
+        second=self.get('/display/'+self.token+'.webp')[2]
+        self.assertNotEqual(first,second)
+        self.assertEqual(json.loads(self.get('/health')[2])['source_label'],'CLAUDE')
     def test_severity_change_restarts_reading_time_for_longer_takeover_sequence(self):
         now=[0.0]
         rows=[{'request_id':'a','agent_name':'Alpha','state':'needs_you','created_at':1,'decision':'Please review all of the network cabling changes and tell me which ones to apply'},

@@ -70,6 +70,7 @@ def select_state(snapshot, now, max_age=180, rotation_slot=0, minimum_wait_secon
             agents.setdefault(key,row)
         index=rotation_slot % len(agents)
         first=list(agents.values())[index]
+        source_label={'codex':'CODEX','codex_hook':'CODEX','claude':'CLAUDE','claude_hook':'CLAUDE'}.get(first.get('source_kind'),'SOURCE ?')
         agent_label=display_text(first.get('agent_name') or first.get('project') or 'AGENT',72) or 'AGENT'
         request_text=next((display_text(first.get(k)) for k in ('decision','question','summary') if isinstance(first.get(k),str) and first[k].strip()),'')
         project = re.sub('[^A-Z0-9 ]', '', agent_label)
@@ -77,6 +78,6 @@ def select_state(snapshot, now, max_age=180, rotation_slot=0, minimum_wait_secon
         age=max(0,now-timestamp(first.get('created_at') or now))
         reminder_level=2 if age>3600 else 1 if age>=600 else 0
         severity='urgent' if first.get('urgency')=='urgent' else 'warning' if first['state'] in ('conflict','answer_conflict','uncertain_action') else 'normal'
-        return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project, 'agent_label':agent_label,'request_text':request_text, 'reminder_level':reminder_level, 'alert_severity':severity, 'agent_index':index+1, 'agent_count':len(agents),**metadata}
+        return {'mode': 'urgent' if first.get('urgency') == 'urgent' else 'attention', 'count': len(pending), 'project': project, 'agent_label':agent_label,'source_label':source_label,'request_text':request_text, 'reminder_level':reminder_level, 'alert_severity':severity, 'agent_index':index+1, 'agent_count':len(agents),**metadata}
     except (ValueError, TypeError, OverflowError):
         return unknown()

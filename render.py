@@ -25,6 +25,8 @@ def text_width(value):
 
 def footer_text(state):
     name=display_text(state.get('agent_label') or state.get('project') or 'AGENT',72)
+    source=display_text(state.get('source_label',''),10)
+    if source:name=source+' '+name
     detail=display_text(state.get('request_text',''),120)
     return str(state.get('agent_index',1))+'/'+str(state.get('agent_count',1))+' '+name+(': '+detail if detail else '')
 
@@ -107,6 +109,12 @@ def frame(state, seconds, colors=None):
     if not sleeping and 1.2<seconds%8<2.7:
         total_label=CALLOUTS[scene_index(state,seconds)]
     if state.get('partial') and seconds%7.5>=3.5:total_label='PARTIAL'
+    source=display_text(state.get('source_label',''),10)
+    if source and not sleeping:
+        phase=int(seconds//3)%3
+        if phase==0:total_label=source
+        elif phase==1:total_label=str(count)+' WAITING' if count<=99 else '99+ WAIT'
+        else:total_label='PARTIAL' if state.get('partial') else CALLOUTS[scene_index(state,seconds)]
     label(image,'PAUSED' if sleeping else total_label,1,color if sleeping else text)
     if sleeping:
         for left in [14,39]:draw.rounded_rectangle((left,13,left+10,16),radius=1,fill=color)
