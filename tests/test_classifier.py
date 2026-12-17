@@ -13,6 +13,30 @@ class ClassifierTests(unittest.TestCase):
             with self.subTest(changed=changed),self.assertRaises(ValueError):
                 validate_decision({**good,**changed},self.c)
 
+    def test_unanswered_question_alone_does_not_prove_a_human_blocker(self):
+        c={'messages':[{'id':'a','role':'assistant','text':'Would you prefer blue or green?'}]}
+        value={'state':'waiting','message_id':'a','quote':c['messages'][0]['text'],'summary':'Choose a colour'}
+        for extra in ({},{'blocking_quote':c['messages'][0]['text']}):
+            with self.assertRaises(ValueError):validate_decision({**value,**extra},c,require_blocker=True)
+        for text in ('I am waiting for your answer. Would you prefer blue or green?','I need your input. What colour do you prefer?'):
+            with self.assertRaises(ValueError):validate_decision({**value,'quote':text,'blocking_quote':text},{'messages':[{'id':'a','role':'assistant','text':text}]},require_blocker=True)
+
+    def test_real_current_dependency_needs_verbatim_nonnegated_blocking_proof(self):
+        text='I cannot deploy the requested change until you approve it. Please approve this deployment.'
+        c={'messages':[{'id':'a','role':'assistant','text':text}]}
+        value={'state':'waiting','message_id':'a','quote':'Please approve this deployment.','blocking_quote':'I cannot deploy the requested change until you approve it.','summary':'Approve deployment'}
+        self.assertEqual(validate_decision(value,c,require_blocker=True)['blocking_quote'],value['blocking_quote'])
+        with self.assertRaises(ValueError):validate_decision({**value,'blocking_quote':'I cannot finish until you sign in.'},c,require_blocker=True)
+        c['messages'][0]['text']='I am not blocked on you. What colour do you prefer?'
+        with self.assertRaises(ValueError):validate_decision({**value,'quote':'What colour do you prefer?','blocking_quote':c['messages'][0]['text']},c,require_blocker=True)
+
+    def test_prerequisite_before_proceeding_and_explicit_negation_are_distinct(self):
+        positive='I need you to approve this deployment before I proceed.'
+        value={'state':'waiting','message_id':'a','quote':positive,'blocking_quote':positive,'summary':'Approve deployment'}
+        self.assertEqual(validate_decision(value,{'messages':[{'id':'a','role':'assistant','text':positive}]},require_blocker=True)['state'],'waiting')
+        for text in ('I am not currently blocked on your approval.','I do not require your approval.','I no longer need your approval.'):
+            with self.assertRaises(ValueError):validate_decision({**value,'quote':text,'blocking_quote':text},{'messages':[{'id':'a','role':'assistant','text':text}]},require_blocker=True)
+
     def test_clear_requires_no_fabricated_evidence_and_invalid_states_fail(self):
         self.assertEqual(validate_decision({'state':'clear','summary':'Already done','message_id':None,'quote':None},self.c)['state'],'clear')
         with self.assertRaises(ValueError):

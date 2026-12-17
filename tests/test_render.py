@@ -36,6 +36,18 @@ class PreviewTests(unittest.TestCase):
             self.assertIsNotNone(ImageChops.difference(normal,preview).getbbox())
 
 class PaletteTests(unittest.TestCase):
+    def test_checked_partial_with_no_verified_blocker_is_not_called_offline(self):
+        from render import frame,label
+        from PIL import Image
+        state={'mode':'unknown','partial':True,'coverage':{'codex':{'checked':True}}}
+        expected=Image.new('RGB',(64,32),'black')
+        label(expected,'PARTIAL',1,(105,126,149));label(expected,'NO ALERT',25,(105,126,149))
+        actual=frame(state,0)
+        for box in ((0,0,64,8),(0,25,64,32)):
+            self.assertEqual(actual.crop(box).tobytes(),expected.crop(box).tobytes())
+        # Freshness metadata without an actual native source read is still offline.
+        other=frame({**state,'coverage':{'scheduled_freshness':{'checked':True}}},0)
+        self.assertNotEqual(actual.crop((0,0,64,8)).tobytes(),other.crop((0,0,64,8)).tobytes())
     def test_source_is_visible_in_header_and_scroll_without_hiding_count_or_partial(self):
         from render import frame,label,footer_text
         from PIL import Image

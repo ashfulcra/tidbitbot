@@ -94,9 +94,11 @@ def frame(state, seconds, colors=None):
             draw.point((31,6),fill=accent);draw.point((32,5),fill=caption)
         return image
     if mode=='unknown':
-        label(image,'INBOX',1,color)
+        coverage=state.get('coverage',{})
+        checked_partial=state.get('partial') and isinstance(coverage,dict) and any(coverage.get(p,{}).get('checked') for p in ('codex','claude'))
+        label(image,'PARTIAL' if checked_partial else 'INBOX',1,color)
         for left in [14,39]:draw.rounded_rectangle((left,13,left+10,16),radius=1,fill=color)
-        label(image,'OFFLINE',25,color)
+        label(image,'NO ALERT' if checked_partial else 'OFFLINE',25,color)
         return image
     sleeping=mode=='snoozed'
     if not sleeping:

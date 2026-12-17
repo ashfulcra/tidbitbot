@@ -6,7 +6,7 @@ from native_readers import conversation
 from native_source import NativeFeed
 
 
-def session(text='Please measure the wall.',reply=None):
+def session(text='I cannot finish this plan until you measure the wall.',reply=None):
     messages=[{'id':'a','role':'assistant','text':text,'time':100}]
     if reply:messages.append({'id':'u','role':'user','text':reply,'time':110})
     return conversation('codex','one','Network',messages)
@@ -26,7 +26,7 @@ class NativeFeedTests(unittest.TestCase):
     def classify(self,c,prior=None):
         self.calls+=1
         if c['messages'][-1]['role']=='user':return {'state':'clear','summary':'Answered','message_id':None,'quote':None}
-        return {'state':'waiting','attention_kind':'human_action','message_id':'a','quote':'measure the wall','summary':'Measure the wall'}
+        return {'state':'waiting','attention_kind':'human_action','message_id':'a','quote':'measure the wall','blocking_quote':c['messages'][0]['text'],'summary':'Measure the wall'}
     def feed(self,readers=None,classifier=None,budget=10):
         return NativeFeed(readers or {'codex':lambda:result(self.rows)},classifier or self.classify,self.path,self.cache,clock=lambda:self.now,budget=budget)
     def read(self):return json.loads(self.path.read_text())
@@ -44,6 +44,12 @@ class NativeFeedTests(unittest.TestCase):
         self.assertEqual(self.read()['items'],[])
         self.assertEqual(self.calls,2)
 
+    def test_question_only_cannot_be_published_as_a_blocker(self):
+        text='Would you prefer blue or green?';self.rows=[session(text)]
+        f=self.feed(classifier=lambda *args:{'state':'waiting','message_id':'a','quote':text,'blocking_quote':text,'summary':'Choose colour'})
+        f.tick();self.assertEqual(self.read()['items'],[])
+        self.assertTrue(self.read()['partial'])
+
     def test_completion_progress_clears_without_a_final_answer_or_user_reply(self):
         def classify(c,prior):
             return {'state':'clear','message_id':None,'quote':None,'summary':'Sign-in completed; migration running'} if c['messages'][-1]['id']=='progress' else self.classify(c,prior)
@@ -53,11 +59,11 @@ class NativeFeedTests(unittest.TestCase):
         f.tick();self.assertEqual(self.read()['items'],[])
 
     def test_same_chat_clear_records_completion_and_keeps_it_across_restart(self):
-        ask='Please sign in to ExamplePortal so the migration can run.'
+        ask='I cannot continue the migration until you sign in to ExamplePortal.'
         self.rows=[session(ask)]
         def classify(c,prior):
             if len(c['messages'])>1:return {'state':'clear','message_id':None,'quote':None,'summary':'Sign-in succeeded'}
-            return {'state':'waiting','message_id':'a','quote':ask,'summary':'Sign in to ExamplePortal'}
+            return {'state':'waiting','message_id':'a','quote':ask,'blocking_quote':ask,'summary':'Sign in to ExamplePortal'}
         f=self.feed(classifier=classify);f.tick()
         request_id=self.read()['items'][0]['request_id']
         done={'id':'done','role':'assistant','text':'ExamplePortal sign-in succeeded. The migration is running.','time':115}
@@ -215,10 +221,10 @@ class NativeFeedTests(unittest.TestCase):
 
     def test_different_decisions_from_one_workflow_have_distinct_ids_and_context(self):
         from workflows import workflow_hint
-        a={**session('Should Alice get Teaser access?'),'source':'claude','workflow':workflow_hint('<scheduled-task name="check" file="/job">auto</scheduled-task>','/project')}
-        a['messages'].append({'id':'b','role':'assistant','text':'Should Bob get Diligence access?','time':110})
+        a={**session('I cannot finish Alice setup without your decision. Should Alice get Teaser access?'),'source':'claude','workflow':workflow_hint('<scheduled-task name="check" file="/job">auto</scheduled-task>','/project')}
+        a['messages'].append({'id':'b','role':'assistant','text':'I cannot finish Bob setup without your decision. Should Bob get Diligence access?','time':110})
         def reconcile(c,prior):
-            return {'issues':[{'issue_key':name,'state':'waiting','attention_kind':'human_action','message_id':mid,'quote':quote,'summary':summary} for name,mid,quote,summary in [('alice','a','Should Alice get Teaser access?','Decide Alice Teaser access'),('bob','b','Should Bob get Diligence access?','Decide Bob Diligence access')]],'resolved':[],'uncertain':False}
+            return {'issues':[{'issue_key':name,'state':'waiting','attention_kind':'human_action','message_id':mid,'quote':quote,'blocking_quote':next(m['text'] for m in c['messages'] if m['id']==mid),'summary':summary} for name,mid,quote,summary in [('alice','a','Should Alice get Teaser access?','Decide Alice Teaser access'),('bob','b','Should Bob get Diligence access?','Decide Bob Diligence access')]],'resolved':[],'uncertain':False}
         f=self.feed(readers={'claude':lambda:result([a],'claude')});f.workflow_classifier=reconcile;f.tick()
         items=self.read()['items']
         self.assertEqual(len(items),2)
@@ -254,6 +260,17 @@ class NativeFeedTests(unittest.TestCase):
         self.assertEqual((row['created_at'],row['evidence_confirmed_at']),(100,100000))
         self.assertEqual(select_state(self.read(),self.now,minimum_wait_seconds=1800)['mode'],'attention')
 
+    def test_old_question_does_not_backdate_a_new_real_blocker(self):
+        from workflows import workflow_hint
+        from attention import select_state
+        a={**session('Which colour do you prefer?'),'source':'claude','workflow':workflow_hint('<scheduled-task name="check" file="/job">auto</scheduled-task>','/project')}
+        text='I cannot finish the requested order until you approve the colour.'
+        a['messages'].append({'id':'b','role':'assistant','time':100000,'text':text});self.now=100001
+        f=self.feed(readers={'claude':lambda:result([a],'claude')})
+        f.workflow_classifier=lambda *args:{'issues':[{'issue_key':'colour','state':'waiting','attention_kind':'task_blocked','message_id':'b','quote':text,'summary':'Approve order colour','related_ids':['a']}],'resolved':[],'uncertain':False}
+        f.tick();self.assertEqual(self.read()['items'][0]['created_at'],100000)
+        self.assertEqual(select_state(self.read(),self.now,minimum_wait_seconds=1800)['count'],0)
+
     def test_missing_scheduled_source_time_cannot_be_replaced_by_discovery_time(self):
         from workflows import workflow_hint
         a={**session('This check cannot continue without sign-in.'),'source':'claude','workflow':workflow_hint('<scheduled-task name="check" file="/job">auto</scheduled-task>','/project')}
@@ -276,18 +293,18 @@ class NativeFeedTests(unittest.TestCase):
     def test_workflow_hook_does_not_hide_a_different_held_decision(self):
         from workflows import workflow_hint
         from native_hooks import record_event
-        a={**session('Should Alice get Teaser access?'),'source':'claude','workflow':workflow_hint('<scheduled-task name="check" file="/job">auto</scheduled-task>','/project')}
+        a={**session('I cannot finish this setup without your decision. Should Alice get Teaser access?'),'source':'claude','workflow':workflow_hint('<scheduled-task name="check" file="/job">auto</scheduled-task>','/project')}
         events=self.root/'events.db';record_event(events,'claude',{'session_id':'one','hook_event_name':'PermissionRequest','tool_name':'Bash'},119)
         f=self.feed(readers={'claude':lambda:result([a],'claude')});f.events_path=events
         f.workflow_classifier=lambda *args:{'issues':[{'issue_key':'alice','state':'waiting','attention_kind':'human_action','message_id':'a','quote':a['messages'][0]['text'],'summary':'Decide Alice access'}],'resolved':[],'uncertain':False}
         f.tick();self.assertEqual(len(self.read()['items']),2)
 
     def test_cross_chat_completion_retires_old_request_and_survives_restart(self):
-        old=conversation('codex','one','Example App',[{'id':'a','role':'assistant','text':'Should Morgan use external beta review or join the internal team for Example App?','time':100}])
+        old=conversation('codex','one','Example App',[{'id':'a','role':'assistant','text':'I cannot finish Example App distribution without your route decision. Should Morgan use external beta review or join the internal team for Example App?','time':100}])
         new=conversation('codex','two','Example App iOS',[{'id':'done','role':'assistant','text':'Example App external beta review submitted. Morgan gets the invite automatically; nothing for you to do.','time':110}])
         self.rows=[old,new];calls=[]
         def classify(c,prior):
-            return {'state':'clear','message_id':None,'quote':None,'summary':'Submitted'} if c['session_id']=='two' else {'state':'waiting','message_id':'a','quote':old['messages'][0]['text'],'summary':'Choose Morgan beta route'}
+            return {'state':'clear','message_id':None,'quote':None,'summary':'Submitted'} if c['session_id']=='two' else {'state':'waiting','message_id':'a','quote':old['messages'][0]['text'],'blocking_quote':old['messages'][0]['text'],'summary':'Choose Morgan beta route'}
         def reconcile(check):
             calls.append(check)
             return {'resolutions':[{'request_id':check['requests'][0]['request_id'],'evidence':{'source':'codex','session_id':'two','message_id':'done','quote':'Morgan gets the invite automatically; nothing for you to do.'},'reason':'The external route has already been submitted.'}]}
@@ -295,6 +312,15 @@ class NativeFeedTests(unittest.TestCase):
             f=self.feed(classifier=classify);f.request_reconciler=reconcile;f.tick()
             self.assertEqual(self.read()['items'],[])
         self.assertEqual(len(calls),1)
+        self.assertEqual(len(json.loads(self.cache.read_text())['resolved_requests']),1)
+
+        # Changing classifier policy rechecks cached decisions without erasing
+        # independently verified completion facts or flashing the old request.
+        saved=json.loads(self.cache.read_text());saved['policy']='older-policy'
+        for entry in saved['sessions'].values():entry.pop('decision_policy',None)
+        self.cache.write_text(json.dumps(saved))
+        f=self.feed(classifier=classify);f.request_reconciler=reconcile;f.tick()
+        self.assertEqual(self.read()['items'],[])
         self.assertEqual(len(json.loads(self.cache.read_text())['resolved_requests']),1)
 
         # Unrelated later progress is not proof that a completed request reopened.

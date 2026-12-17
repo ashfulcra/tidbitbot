@@ -6,7 +6,7 @@ import hashlib
 import math
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
-from classifier import validate_decision, POLICY_HASH, SUMMARY_HASH
+from classifier import validate_decision, blocking_requirement, POLICY_HASH, SUMMARY_HASH
 from source import atomic_write
 from workflows import merge_workflows, validate_workflow, POLICY_HASH as WORKFLOW_POLICY
 from projection import candidates, fingerprint, validate_groups, apply_groups
@@ -87,6 +87,7 @@ class NativeFeed:
                 'source_checked_at':checked,'decision':decision['summary'],
                 'evidence':{'session_id':evidence.get('source_session_id',c['session_id']),
                             'message_id':evidence['id'],'quote':decision['quote']}}
+        if decision.get('blocking_quote'):row['evidence']['blocking_quote']=decision['blocking_quote']
         if c.get('workflow'):
             row['issue_id']=identity
             row['correlation_scope']=hashlib.sha256(json.dumps([c['source'],c['workflow']['project']]).encode()).hexdigest()
@@ -119,7 +120,7 @@ class NativeFeed:
             row=self._row(c,issue,checked,first_seen)
             # Confirmation freshness and original waiting age are different:
             # a repeated explicit blocker must not restart the 30-minute wait.
-            times=[messages[mid].get('time') for mid in [issue['message_id'],*issue.get('related_ids',[])]]
+            times=[confirmed]+[messages[mid].get('time') for mid in issue.get('related_ids',[]) if blocking_requirement(messages[mid]['text'])]
             row['created_at']=min(t for t in times if valid_time(t) and t<=confirmed)
             row['evidence_confirmed_at']=confirmed
             rows[key]=row
@@ -132,15 +133,20 @@ class NativeFeed:
         if not decision or decision.get('state')!='waiting':return None
         message=next((m for m in c['messages'] if m['id']==decision.get('message_id') and m['role']=='assistant'),None)
         if not message or decision.get('quote','') not in message['text']:return None
+        try:decision=validate_decision(decision,{**c,'messages':[m for m in c['messages'] if m['role']=='assistant']},require_blocker=True)
+        except ValueError:return None
         return self._row(c,decision,checked,first_seen)
 
     def tick(self):
         from server import read_json
         old=read_json(self.cache_path)
-        cache=old.get('sessions',{}) if isinstance(old,dict) and old.get('binding')==self.binding and old.get('policy')==POLICY_HASH else {}
-        self.projection=old.get('projection',{}) if cache else {}
-        self.resolved_requests=old.get('resolved_requests',{}) if cache else {}
-        self.reconciliation_check=old.get('reconciliation_check',{}) if cache else {}
+        bound=isinstance(old,dict) and old.get('binding')==self.binding
+        cache=old.get('sessions',{}) if bound else {}
+        for entry in cache.values():
+            if entry.get('decision'):entry.setdefault('decision_policy',old.get('policy'))
+        self.projection=old.get('projection',{}) if bound else {}
+        self.resolved_requests=old.get('resolved_requests',{}) if bound else {}
+        self.reconciliation_check=old.get('reconciliation_check',{}) if bound else {}
         self.observed_revisions={}
         self.hook_sessions=set()
         self.scheduled_stale=set();self.scheduled_unknown=set()
@@ -238,9 +244,9 @@ class NativeFeed:
                             'carry_requests':c['prior_requests'],'protected_ids':[m['id'] for m in c['messages'] if m['id'] in protected],
                             'retry_after':prior.get('retry_after',0) if same else 0}
                         continue
-                    if same and prior.get('decision') and (prior['decision'].get('state')!='waiting' or prior.get('summary_policy')==SUMMARY_HASH):
+                    if same and prior.get('decision') and prior.get('decision_policy')==POLICY_HASH and (prior['decision'].get('state')!='waiting' or prior.get('summary_policy')==SUMMARY_HASH):
                         try:
-                            d=validate_decision(prior['decision'],c)
+                            d=validate_decision(prior['decision'],c,require_blocker=True)
                             if d['state']=='waiting':rows[key]=self._row(c,d,checked,prior['first_seen'])
                             elif d['state']=='uncertain':status['unclassified']+=1
                             continue
@@ -263,7 +269,7 @@ class NativeFeed:
             if c.get('workflow'):
                 if not self.workflow_classifier:raise ValueError('Workflow classifier unavailable')
                 return validate_workflow(self.workflow_classifier(c,prior.get('workflow_result') if prior else None),c)
-            return validate_decision(self.classifier(c,prior.get('decision') if prior else None),c)
+            return validate_decision(self.classifier(c,prior.get('decision') if prior else None),c,require_blocker=True)
         pool=ThreadPoolExecutor(max_workers=3,thread_name_prefix='attention-classifier')
         active={};queue=iter(jobs)
         def submit():
@@ -300,7 +306,7 @@ class NativeFeed:
                             retired_request=prior['decision']
                             retired=self._retiring_row(c,retired_request,checked,prior.get('first_seen',checked))
                             if retired:retiring[key]=retired
-                        cache[key]={'revision':c['revision'],'decision':d,'first_seen':first_seen,'summary_policy':SUMMARY_HASH,
+                        cache[key]={'revision':c['revision'],'decision':d,'decision_policy':POLICY_HASH,'first_seen':first_seen,'summary_policy':SUMMARY_HASH,
                             'retired_request':retired_request if d['state']=='clear' else None}
                         if d['state']!='uncertain':coverage[provider]['unclassified']-=1
                         if d['state']=='waiting':rows[key]=self._row(c,d,checked,first_seen)

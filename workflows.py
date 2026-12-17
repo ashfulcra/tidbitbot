@@ -12,6 +12,7 @@ Return JSON only: {"issues":[{"issue_key":"stable-action-and-target",
 "state":"waiting", "attention_kind":"task_blocked"|"human_action",
 "summary":"concise complete human action naming the subject",
 "message_id":"source assistant ID", "quote":"exact request quote",
+"blocking_quote":"exact source proof why CURRENT work cannot proceed without the human",
 "related_ids":["earlier IDs for the SAME unresolved action"]}],
 "resolved":[{"summary":"what changed", "message_id":"later evidence ID",
 "quote":"exact evidence quote", "supersedes":["older request IDs"]}],
@@ -22,6 +23,9 @@ SCHEDULED-TASK ALERT POLICY: alert ONLY when this task itself cannot proceed now
 (task_blocked), or it explicitly requires the human's interaction to complete its
 OWN work now (human_action). For each issue choose one of these two attention_kind
 values and quote evidence proving that condition, not just the monitored problem.
+An unanswered question, including a direct question, is NOT proof of blockage.
+Every issue needs blocking_quote from that SAME message explaining the actual
+current prerequisite; optional input or an inactive thread's question is excluded.
 A completed check reporting a failed health condition is a REPORT, not a blocked
 execution. A check unable to authenticate or obtain its required data IS blocked.
 Other agents own their alerts. Do not resurface their decisions, monitored issues,
@@ -176,6 +180,10 @@ def validate_workflow(value, conversation):
         guard=r'\b(blocked|cannot|can not|can.t|could not|unable|cannot proceed|cannot continue)\b' if kind=='task_blocked' else DIRECT_REQUEST
         if not re.search(guard,d['quote'],re.I):
             raise ValueError('Diagnostic does not establish a human request')
+        from classifier import blocking_requirement
+        proof=issue.get('blocking_quote')
+        if proof is None and blocking_requirement(d['quote']):proof=d['quote']
+        d=validate_decision({**issue,'blocking_quote':proof},{**conversation,'messages':[m for m in conversation['messages'] if m['role']=='assistant']},require_request=False,require_blocker=True)
         covered.update([d['message_id'],*related])
         related_quotes={mid:d['quote'] for mid in related if d['quote'] in messages[mid]['text']}
         validated.append({**d,'issue_key':key,'related_ids':related,'related_quotes':related_quotes,'attention_kind':kind})

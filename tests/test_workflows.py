@@ -23,8 +23,9 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):validate_workflow({**value,'resolved':[{**value['resolved'][0],'message_id':'fail','quote':'Please reconnect ExamplePortal.','supersedes':['ok']}]},c)
 
     def test_distinct_questions_survive_same_workflow(self):
-        c=merge_workflows([self.record('one','Should Alice get Teaser access?',10),self.record('two','Should Bob get Diligence access?',20)])[0]
+        c=merge_workflows([self.record('one','I cannot finish Alice setup without your access decision. Should Alice get Teaser access?',10),self.record('two','I cannot finish Bob setup without your access decision. Should Bob get Diligence access?',20)])[0]
         issues=[{'issue_key':'alice-teaser','state':'waiting','attention_kind':'human_action','summary':'Decide Alice access','message_id':'one','quote':'Should Alice get Teaser access?'}, {'issue_key':'bob-diligence','state':'waiting','attention_kind':'human_action','summary':'Decide Bob access','message_id':'two','quote':'Should Bob get Diligence access?'}]
+        for issue in issues:issue['blocking_quote']=next(m['text'] for m in c['messages'] if m['id']==issue['message_id'])
         self.assertEqual(len(validate_workflow({'issues':issues,'resolved':[],'uncertain':False},c)['issues']),2)
         with self.assertRaises(ValueError):validate_workflow({'issues':[issues[0],issues[0]],'resolved':[],'uncertain':False},c)
 
@@ -53,6 +54,11 @@ class WorkflowTests(unittest.TestCase):
         text='Two unused connectors have expired sign-ins but neither is needed.'
         c=merge_workflows([self.record('a',text,10)])[0]
         with self.assertRaises(ValueError):validate_workflow({'issues':[{'issue_key':'signin','state':'waiting','attention_kind':'human_action','message_id':'a','quote':text,'summary':'Reconnect'}],'resolved':[],'uncertain':False},c)
+
+    def test_direct_question_without_current_dependency_is_not_blocked(self):
+        text='Should Alice get Teaser access?'
+        c=merge_workflows([self.record('a',text,10)])[0]
+        with self.assertRaises(ValueError):validate_workflow({'issues':[{'issue_key':'alice','state':'waiting','attention_kind':'human_action','message_id':'a','quote':text,'summary':'Decide access'}],'resolved':[],'uncertain':False},c)
 
     def test_seventeen_protected_messages_that_fit_do_not_wedge_reconciliation(self):
         rows=[self.record(str(i),'Please confirm the same access request.',i) for i in range(17)]
@@ -137,7 +143,7 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):validate_workflow(value,c)
 
     def test_blocker_without_a_question_is_not_lost(self):
-        text='Unable to authenticate to ExamplePortal; the scheduled sync cannot continue.'
+        text='Unable to authenticate to ExamplePortal; the scheduled sync cannot continue until you reconnect it.'
         c=merge_workflows([self.record('a',text,10)])[0]
         result=validate_workflow({'issues':[{'issue_key':'signin','state':'waiting','attention_kind':'task_blocked','message_id':'a','quote':text,'summary':'Restore scheduled sync authentication'}],'resolved':[],'uncertain':False},c)
         self.assertEqual(result['issues'][0]['attention_kind'],'task_blocked')
