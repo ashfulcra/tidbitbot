@@ -103,6 +103,10 @@ class NativeFeedTests(unittest.TestCase):
         self.assertEqual(self.read()['items'],[])
         self.assertTrue(self.read()['partial'])
 
+    def test_freshness_metadata_cannot_substitute_for_a_provider_read(self):
+        self.feed()._publish({}, {}, {})
+        self.assertTrue(self.read()['partial'])
+
     def test_budget_deferred_conversations_are_unknown_not_clear(self):
         self.feed(budget=0).tick()
         self.assertEqual(self.calls,0)
@@ -220,6 +224,44 @@ class NativeFeedTests(unittest.TestCase):
         self.assertEqual(len(items),2)
         self.assertEqual(len({i['issue_id'] for i in items}),2)
         self.assertEqual({i['decision'] for i in items},{'Decide Alice Teaser access','Decide Bob Diligence access'})
+
+    def test_scheduled_source_evidence_expires_even_when_cache_is_freshly_read(self):
+        from workflows import workflow_hint
+        a={**session('This scheduled check cannot continue until you sign in again.'),'source':'claude','workflow':workflow_hint('<scheduled-task name="check" file="/job">auto</scheduled-task>','/project')}
+        self.now=100+86400;calls=[]
+        def classify(c,prior):
+            calls.append(c)
+            return {'issues':[{'issue_key':'signin','state':'waiting','attention_kind':'task_blocked','message_id':'a','quote':a['messages'][0]['text'],'summary':'Restore scheduled check sign-in'}],'resolved':[],'uncertain':False}
+        f=self.feed(readers={'claude':lambda:result([a],'claude')});f.workflow_classifier=classify
+        f.tick();self.assertEqual(len(self.read()['items']),1)
+        self.now+=1;f.tick()
+        self.assertEqual(self.read()['items'],[])
+        self.assertEqual(self.read()['coverage']['scheduled_freshness']['excluded_stale'],1)
+        self.assertEqual(len(calls),1)
+        cached=next(iter(json.loads(self.cache.read_text())['sessions'].values()))['workflow_result']
+        self.assertEqual(len(cached['issues']),1)
+        self.assertEqual(cached['resolved'],[])
+
+    def test_fresh_scheduled_confirmation_preserves_original_waiting_age(self):
+        from workflows import workflow_hint
+        from attention import select_state
+        a={**session('Please sign in to unblock this check.'),'source':'claude','workflow':workflow_hint('<scheduled-task name="check" file="/job">auto</scheduled-task>','/project')}
+        a['messages'].append({'id':'b','role':'assistant','time':100000,'text':'This check still cannot continue until you sign in.'})
+        self.now=100001
+        f=self.feed(readers={'claude':lambda:result([a],'claude')})
+        f.workflow_classifier=lambda *args:{'issues':[{'issue_key':'signin','state':'waiting','attention_kind':'task_blocked','message_id':'b','quote':a['messages'][1]['text'],'summary':'Restore check sign-in','related_ids':['a']}],'resolved':[],'uncertain':False}
+        f.tick();row=self.read()['items'][0]
+        self.assertEqual((row['created_at'],row['evidence_confirmed_at']),(100,100000))
+        self.assertEqual(select_state(self.read(),self.now,minimum_wait_seconds=1800)['mode'],'attention')
+
+    def test_missing_scheduled_source_time_cannot_be_replaced_by_discovery_time(self):
+        from workflows import workflow_hint
+        a={**session('This check cannot continue without sign-in.'),'source':'claude','workflow':workflow_hint('<scheduled-task name="check" file="/job">auto</scheduled-task>','/project')}
+        a['messages'][0]['time']=None
+        f=self.feed(readers={'claude':lambda:result([a],'claude')})
+        f.workflow_classifier=lambda *args:{'issues':[{'issue_key':'signin','state':'waiting','attention_kind':'task_blocked','message_id':'a','quote':a['messages'][0]['text'],'summary':'Restore check sign-in'}],'resolved':[],'uncertain':False}
+        f.tick();self.assertEqual(self.read()['items'],[])
+        self.assertFalse(self.read()['coverage']['scheduled_freshness']['complete'])
 
     def test_workflow_keeps_native_member_hook(self):
         from workflows import workflow_hint

@@ -3,6 +3,7 @@ import time
 import uuid
 import json
 import hashlib
+import math
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from classifier import validate_decision, POLICY_HASH, SUMMARY_HASH
@@ -14,7 +15,7 @@ from cross_chat import build_check, validate_reconciliation, request_fingerprint
 
 class NativeFeed:
     def __init__(self, readers, classifier, path, cache_path, clock=time.time, budget=48,
-                 binding=None, events_path=None, deadline=90, workflow_classifier=None, group_classifier=None, request_reconciler=None):
+                 binding=None, events_path=None, deadline=90, workflow_classifier=None, group_classifier=None, request_reconciler=None, max_scheduled_evidence_age_seconds=86400):
         self.readers,self.classifier=readers,classifier
         self.path,self.cache_path=Path(path),Path(cache_path)
         if self.path.resolve()==self.cache_path.resolve():
@@ -27,6 +28,10 @@ class NativeFeed:
         self.resolved_requests={};self.reconciliation_check={}
         self.observed_revisions={}
         self.projection={};self.hook_sessions=set()
+        if type(max_scheduled_evidence_age_seconds) is not int or max_scheduled_evidence_age_seconds<=0:
+            raise ValueError('Invalid scheduled evidence lifetime')
+        self.max_scheduled_evidence_age_seconds=max_scheduled_evidence_age_seconds
+        self.scheduled_stale=set();self.scheduled_unknown=set()
 
     def _is_resolved(self,row):
         record=self.resolved_requests.get(row['request_id'],{})
@@ -41,6 +46,9 @@ class NativeFeed:
 
     def _publish(self, cache, rows, coverage):
         statuses={p:{**s,'complete':s.get('complete',False) and not s.get('unclassified',0)} for p,s in coverage.items()}
+        statuses['scheduled_freshness']={'checked':True,'complete':not self.scheduled_unknown,
+            'max_evidence_age_seconds':self.max_scheduled_evidence_age_seconds,
+            'excluded_stale':len(self.scheduled_stale),'unknown_source_time':len(self.scheduled_unknown)}
         if any(self._is_resolved(r) and self._needs_completion_check(r) for r in rows.values()):
             statuses['completion_recheck']={'checked':False,'complete':False,'issues':['completion_update_unverified']}
         rows={k:r for k,r in rows.items() if not self._is_resolved(r)}
@@ -62,7 +70,7 @@ class NativeFeed:
         saved_cache=bounded(cache);saved_rows=bounded(rows)
         if len(saved_cache)<len(cache) or len(saved_rows)<len(rows):
             statuses['capacity']={'checked':False,'complete':False,'issues':['bounded_partial_snapshot']}
-        partial=not statuses or any(not s['complete'] for s in statuses.values())
+        partial=not coverage or any(not s['complete'] for s in statuses.values())
         snapshot={'source':'checked','checked_at':self.clock(),'items':list(saved_rows.values()),
                   'partial':partial,'coverage':statuses,'_native':{'binding':self.binding}}
         atomic_write(self.cache_path,{'binding':self.binding,'policy':POLICY_HASH,'sessions':saved_cache,'projection':self.projection,
@@ -99,8 +107,22 @@ class NativeFeed:
         return list({r['message_id']:r for r in requests}.values())
 
     def _workflow_rows(self,c,d,checked,first_seen,rows):
+        messages={m['id']:m for m in c['messages']}
+        valid_time=lambda v:type(v) in (int,float) and math.isfinite(v)
         for issue in d['issues']:
-            rows[c['source']+':'+c['session_id']+':'+issue['issue_key']]=self._row(c,issue,checked,first_seen)
+            key=c['source']+':'+c['session_id']+':'+issue['issue_key']
+            confirmed=messages[issue['message_id']].get('time')
+            if not valid_time(confirmed) or confirmed>self.clock()+10:
+                self.scheduled_unknown.add(key);continue
+            if self.clock()-confirmed>self.max_scheduled_evidence_age_seconds:
+                self.scheduled_stale.add(key);continue
+            row=self._row(c,issue,checked,first_seen)
+            # Confirmation freshness and original waiting age are different:
+            # a repeated explicit blocker must not restart the 30-minute wait.
+            times=[messages[mid].get('time') for mid in [issue['message_id'],*issue.get('related_ids',[])]]
+            row['created_at']=min(t for t in times if valid_time(t) and t<=confirmed)
+            row['evidence_confirmed_at']=confirmed
+            rows[key]=row
 
     @staticmethod
     def _targets(c,ids):
@@ -121,6 +143,7 @@ class NativeFeed:
         self.reconciliation_check=old.get('reconciliation_check',{}) if cache else {}
         self.observed_revisions={}
         self.hook_sessions=set()
+        self.scheduled_stale=set();self.scheduled_unknown=set()
         coverage={p:{'checked':False,'complete':False,'issues':['checking'],'unclassified':0} for p in self.readers}
         rows={};retiring={};jobs=[];remaining=self.budget;events={};conversations=[]
         # Invalidate the previous snapshot before potentially slow work.
